@@ -3,7 +3,8 @@
 // 所属区域: UI/Forms (主窗体分片 - 刷新可观测性)
 // 核心职责:
 //   1) 【打开即刷新】控制面板呼出后经物理态串行化再发起一次全量状态刷新，
-//      并带 3 秒节流窗口，杜绝托盘连点/反复开合把扫描连成 100% 占空；
+//      并带"在途闸门 + 双维节流"（在等待中即跳过；距上次发起 / 距上次落地 各 3 秒），
+//      杜绝"托盘双击 = 两次打开手势"、连点、反复开合把扫描连成 100% 占空；
 //   2) 【环形加载条生命周期】把"刷新请求 → 数据落地"收口成一个状态机：
 //      StartRefreshCore 的三种结果必须分开处理，被抑制时绝不点亮加载环；
 //   3) 【兜底】15 秒守卫定时器保证任何异常路径都不会留下永转的环。
@@ -37,6 +38,9 @@ namespace RazerBatteryTray
         private System.Windows.Forms.Timer refreshRingGuardTimer;
         private bool refreshUiWaiting;
         private DateTime lastRefreshAppliedUtc = DateTime.MinValue;
+        // 第二维节流：上一次"真正递交刷新请求"的时刻。它与"落地时刻"相互独立，
+        // 即使 refreshUiWaiting 被超时/异常收口提前清掉，连击也不会二次发起。
+        private DateTime lastPanelRefreshStartedUtc = DateTime.MinValue;
 
         /// <summary>在 Card 1 内挂载环形加载条（UI 构建期调用一次）。</summary>
         private void InitRefreshRing()
@@ -95,15 +99,37 @@ namespace RazerBatteryTray
                     if (PauseBackgroundRefresh) return;
                     // 沙盒态下刷新链路由测试桩接管，不发起真实扫描，也不点亮加载环
                     if (HardwareCommandBus.IsHardwareSandboxActive) return;
-                    if (lastRefreshAppliedUtc != DateTime.MinValue &&
-                        (DateTime.UtcNow - lastRefreshAppliedUtc).TotalMilliseconds < PanelOpenRefreshThrottleMs)
-                    {
-                        return; // 数据足够新：不重复扫描，也不闪环
-                    }
+                    // 在途闸门 + 双维节流：一次托盘双击会产生"Click→ToggleWindow→ShowWindow"
+                    // 与"DoubleClick→ShowWindow"两次打开手势，只有这里能拦住第二次请求；
+                    // 拦不住就会置 pendingRescan，逼扫描器为首轮之后再补跑一整轮。
+                    if (!ShouldStartPanelRefresh()) return;
                     RequestVisibleRefresh(false);
                 }));
             }
             catch { }
+        }
+
+        /// <summary>
+        /// 打开面板是否该发起刷新（纯判定，无副作用，便于用例直接驱动）。
+        /// 三档：① 已有刷新在等待 → 否；② 距上次数据落地不足节流窗 → 否；
+        /// ③ 距上次发起同步不足节流窗 → 否（独立于状态机的第二道保险）。
+        /// </summary>
+        internal bool ShouldStartPanelRefresh()
+        {
+            if (refreshUiWaiting) return false;
+
+            DateTime nowUtc = DateTime.UtcNow;
+            if (lastRefreshAppliedUtc != DateTime.MinValue &&
+                (nowUtc - lastRefreshAppliedUtc).TotalMilliseconds < PanelOpenRefreshThrottleMs)
+            {
+                return false;
+            }
+            if (lastPanelRefreshStartedUtc != DateTime.MinValue &&
+                (nowUtc - lastPanelRefreshStartedUtc).TotalMilliseconds < PanelOpenRefreshThrottleMs)
+            {
+                return false;
+            }
+            return true;
         }
 
         /// <summary>发起一次"可观测"刷新：先判收口结果，被抑制时绝不点亮加载环。</summary>
@@ -113,13 +139,18 @@ namespace RazerBatteryTray
 
             if (refreshRing == null)
             {
-                StartRefreshCore(showTipIfManual);
+                if (StartRefreshCore(showTipIfManual) != RefreshOutcome.Suppressed)
+                {
+                    lastPanelRefreshStartedUtc = DateTime.UtcNow;
+                }
                 return;
             }
 
             RefreshOutcome outcome = StartRefreshCore(showTipIfManual);
             if (outcome == RefreshOutcome.Suppressed) return; // 永远不会落地，环一旦点亮就是永转
 
+            // 递交成功（Started / Coalesced 都会落地）才记"发起时刻"
+            lastPanelRefreshStartedUtc = DateTime.UtcNow;
             BeginRefreshUiWait();
         }
 

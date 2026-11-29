@@ -152,7 +152,8 @@
 收口点固定在 `ApplyDeviceStatus` 首行的 `MarkRefreshAppliedOnUi()`。**不要**用 `QueryAllDevices` 返回、`BeginInvoke` 投递、定时器节拍去猜完成——线程池与 UI 线程之间的时序无法保证。另配 15s 守卫定时器兜异常路径（读取异常走 `AbortRefreshUiWait`）。
 
 ### 9.3 触发必须节流，且与物理态读取串行
-- 节流：距上次数据落地 < 3s 直接跳过（`PanelOpenRefreshThrottleMs`），否则托盘连点 = 扫描占空 100%；
+- 闸门：**先判"是否已有刷新在等待"（`refreshUiWaiting`）**，再判节流。托盘双击在企业级实现上是"两次打开手势"（第一次 `Click` 走 `ToggleWindow`→`ShowWindow`，第二次 `DoubleClick` 再 `ShowWindow`），只判时间戳拦不住它——第二次请求会置 `pendingRescan`，逼扫描器为首轮补跑一整轮，表现为"最后同步时间跳两次、间隔约一轮扫描耗时"。2026-11-29 已按此修复（`ShouldStartPanelRefresh`）。
+- 节流：双维口径——距上次**落地** < 3s 或距上次**发起** < 3s 都跳过（`PanelOpenRefreshThrottleMs`），后者独立于 `refreshUiWaiting`，防超时/异常收口把标志提前清掉后连击复燃；
 - 串行：`SyncAllDevicesPhysicalState(Action afterSync)` 把"读 Nuphy 硬件设置"与"全量扫描"串成链——两者都开 HID 端点，并发会让设备回 busy，被 helper 判成超时，凭空多出一张离线卡。
 
 ### 9.4 动效控件自身负责视觉节流
