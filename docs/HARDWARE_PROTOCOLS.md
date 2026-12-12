@@ -91,6 +91,17 @@
 - **命名空间与卡片去重**：同一台接收器可能被记成 `LEOBOG:3554:FA09`（原生判定）/ `CompX:3554:FA09`（通用扫描或用户手动添加）/ `HID:3554:FA09`（旧通用记录）。`DeviceManager.GetDeviceIdVariants` 的前缀表必须包含 `CompX` 与 `LEOBOG`，否则同一把键盘在主界面裂成两张卡。
 - **隐藏标记迁移**：用户隐藏过历史上那张错标卡片时，`HideOrDeleteDevice` 会把全部命名空间变体写成隐藏标记；身份修正后必须用 `DeviceManager.IsHiddenExplicitly` 的**精确键**判定该家族卡片，避免新卡片被旧错标卡片的标记连带隐藏（用户重新隐藏时写入的正是精确键，语义不受影响）。
 - **驱动隔离**：`CompxFa09KeyboardDriver` 只看 `DriverId`/`VID:PID`+品牌，禁止按品牌名 `CompX` 泛化——`CompX:05AC:024F` 是另一套公版键盘（`CompxWirelessKeyboardHelper`，33 字节 `0xFF60/0x61`）。同时 `HardwareDriverRegistry.RequiresStrictIdentity` 必须把 `BuiltIn:KzziKeyboard` 与 `BuiltIn:CompxFa09Keyboard` 纳入严格身份校验，否则两者的 `MatchesVidPid(3554, FA09)` 会互相吞卡片。
+
+#### 1.5.2 VGN 蜻蜓 3 Pro (`391D:1A03`) 独立易捷讯 Yjx 通道
+
+> 本机实测 2026-12-12，修复「v2.2.0 之后 391D 蜻蜓 3 Pro 失联」的回归 BUG。
+
+- **端点**：`VID 0x391D / PID 0x1A03`，`UsagePage 0xFF01 / Usage 0x0010`，输入/输出各 **65 字节**，Report ID `0x00`。与 CompX `0x3554` 的 `FF02/0002` 17/17 通道**完全物理隔离**，两类端点严禁互相匹配。
+- **帧格式**：`TX [0]=0x00 [1]=0x55 [2]=cmd [3..8]=args [9..54]=46 字节 profileBuf`；`RX [0]=0x00 [1]=0xAA [2]=cmd [9..]=payload`。
+- **指令**：`0xED` 在线查询（`RX[9] != 0 && != 1` 表示在线）、`0x30` 电量、`0x0E` 读取性能配置、`0x0F` 写入性能配置。
+- **profile 偏移**：`[2]=回报率码`、`[4]=激活档位(1-based)`、`[5 + 2*i]=第 i 档 DPI (LE)`；回报率码映射 `1=125, 2=250, 3=500, 4=1000, 5=2000, 6=4000, 7=8000`。
+- **写链路铁律**：必须 `WriteFile` 走中断 OUT；`HidD_SetOutputReport`（控制传输）会静默丢包。`0x0F` 提交后需 `Thread.Sleep(80)` 再 `0x0E` 回读校验激活档位与回报率，未回读确认视为失败。
+- **驱动归属**：`BuiltInDrivers.VgnYjxMouseDriver` 以 `MatchesVidPid(0x391D, 0x1A03)` 精确接管，并声明 8000Hz 档位表；`VgnMouseDriver.CanHandle` 必须先排除 `IsYjxDevice`，防止 VGN 品牌兜底抢单。同 VID 的 V108 键盘 (`391D:2A02`) 不受此驱动影响。
 - **ATK F1 Ultimate 2.0 (`373B:11D9`, `8k dongle-L`)（贡献者 “好的很”）**：
   - 仅暴露 `UsagePage 0xFF02 / Usage 0x0002` 的 **17/17 字节 Interrupt 端点**（`FeatureReportByteLength == 0`）。
   - **严禁在 `WriteFile` 前执行 `DrainReports`**，否则会打断 8K 接收器与鼠标的无线握手状态机。

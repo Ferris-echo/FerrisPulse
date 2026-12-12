@@ -3,6 +3,8 @@
 // 所属区域: Hardware (硬件驱动层)
 // 核心职责:
 //   VGN / VXE / 蜻蜓 / ATK 系列鼠标私有 HID 协议通信实现。
+//   同时承载 391D:1A03 蜻蜓 3 Pro 的 Yjx 易捷讯 65B 私有通道（发现、电量、档位与回报率读写），
+//   与 CompX 0x3554 通道严格隔离，避免 391D 接收器被 3554 路径守卫漏扫。
 //   端点路径守卫 IsVgnCandidatePath 强制排除 CompX 公版共用 PID 0xFA09（KZZI K75 / MCHOSE G75 PRO
 //   等共用），杜绝为别人的接收器伪造 VGN:3554:FA09 幽灵卡（PROJECT_MAP §12.3）。
 // 依赖关系: NativeMethods.cs, MouseBatteryInfo.cs
@@ -662,10 +664,12 @@ namespace RazerBatteryTray
             return snap;
         }
 
-        private static bool FindYjxEndpoint(out IntPtr handle, out int inLen)
+        private static bool FindYjxEndpoint(out IntPtr handle, out int inLen, out int pid, out string productName)
         {
             handle = IntPtr.Zero;
             inLen = YjxReportLen;
+            pid = 0;
+            productName = null;
             Guid hidGuid;
             RazerDeviceHelper.HidD_GetHidGuid(out hidGuid);
             IntPtr devInfo = RazerDeviceHelper.SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, 0x12);
@@ -709,6 +713,15 @@ namespace RazerBatteryTray
                             && caps.InputReportByteLength >= YjxReportLen
                             && caps.OutputReportByteLength >= YjxReportLen)
                         {
+                            RazerDeviceHelper.HIDD_ATTRIBUTES attr = new RazerDeviceHelper.HIDD_ATTRIBUTES();
+                            attr.Size = Marshal.SizeOf(attr);
+                            if (RazerDeviceHelper.HidD_GetAttributes(h, ref attr)) pid = attr.ProductID;
+                            StringBuilder sbName = new StringBuilder(256);
+                            if (RazerDeviceHelper.HidD_GetProductString(h, sbName, sbName.Capacity))
+                            {
+                                string pName = sbName.ToString().Trim();
+                                if (!string.IsNullOrEmpty(pName)) productName = pName;
+                            }
                             handle = h;
                             inLen = caps.InputReportByteLength;
                             return true;
@@ -735,7 +748,9 @@ namespace RazerBatteryTray
             {
                 IntPtr handle;
                 int inLen;
-                if (!FindYjxEndpoint(out handle, out inLen)) return false;
+                int pid;
+                string productName;
+                if (!FindYjxEndpoint(out handle, out inLen, out pid, out productName)) return false;
                 IntPtr hEvent = CreateEvent(IntPtr.Zero, true, false, null);
                 bool ok = false;
                 try
@@ -803,6 +818,155 @@ namespace RazerBatteryTray
             if (deviceId == null) return false;
             return deviceId.StartsWith("VGN:391D:", StringComparison.OrdinalIgnoreCase)
                 || deviceId.StartsWith("HID:391D:", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 391D:1A03 蜻蜓 3 Pro 接收器扫描：与 CompX 0x3554 通道完全隔离，供内置 Yjx 驱动与主扫描链路调用。
+        public static MouseBatteryInfo QueryVgnYjxDeviceInfo()
+        {
+            lock (hidLock)
+            {
+                IntPtr handle;
+                int inLen;
+                int pid;
+                string productName;
+                if (!FindYjxEndpoint(out handle, out inLen, out pid, out productName)) return null;
+
+                IntPtr hEvent = CreateEvent(IntPtr.Zero, true, false, null);
+                YjxSnapshot snap = null;
+                try
+                {
+                    if (hEvent == IntPtr.Zero) return null;
+                    snap = QueryYjx(handle, hEvent, inLen);
+                }
+                finally
+                {
+                    if (hEvent != IntPtr.Zero) RazerDeviceHelper.CloseHandle(hEvent);
+                    RazerDeviceHelper.CloseHandle(handle);
+                }
+
+                if (snap == null) return null;
+
+                int resolvedPid = (pid > 0) ? pid : 0x1A03;
+                string name;
+                if (resolvedPid == 0x1A03)
+                {
+                    name = "VGN Dragonfly 3 Pro";
+                }
+                else
+                {
+                    name = GetModelName(resolvedPid, productName, 0, 0);
+                    if (string.IsNullOrEmpty(name)) name = "VGN 无线游戏鼠标";
+                }
+
+                int[] stages = snap.Stages;
+                if (stages == null || stages.Length == 0) stages = new int[] { 400, 800, 1600, 3200, 6400 };
+                int stageCount = stages.Length;
+                int stage = snap.CurrentStage;
+                if (stage < 1 || stage > stageCount) stage = 1;
+                int dpi = stages[stage - 1];
+                if (dpi < 50 || dpi > 36000) dpi = 800;
+
+                int battery = snap.Battery;
+                DateTime lastUpdated = DateTime.Now;
+                if (battery >= 0)
+                {
+                    CachedBatteryPercent = battery;
+                    CachedIsCharging = snap.Charging;
+                    CachedLastUpdated = DateTime.Now;
+                    CachedDeviceName = name;
+                    HasValidHardwareReading = true;
+                }
+                else if (HasValidHardwareReading && CachedBatteryPercent > 0)
+                {
+                    battery = CachedBatteryPercent;
+                    lastUpdated = (CachedLastUpdated != DateTime.MinValue) ? CachedLastUpdated : DateTime.Now;
+                }
+                bool charging = (snap.Battery >= 0) ? snap.Charging : CachedIsCharging;
+
+                return new MouseBatteryInfo
+                {
+                    DeviceId = "VGN:391D:" + resolvedPid.ToString("X4"),
+                    HardwareFingerprint = "HID:391D:" + resolvedPid.ToString("X4"),
+                    Brand = "VGN",
+                    DeviceName = name,
+                    Category = DeviceCategory.Mouse,
+                    Transport = "2.4G 无线",
+                    IsConnected = snap.Online,
+                    IsSleeping = !snap.Online,
+                    IsDonglePresent = true,
+                    BatteryPercent = battery,
+                    ExactBatteryPercent = battery >= 0 ? battery : 0,
+                    IsCharging = charging,
+                    LastUpdated = lastUpdated,
+                    Dpi = dpi,
+                    DpiY = dpi,
+                    DpiStage = stage,
+                    DpiStageCount = stageCount,
+                    DpiStages = stages,
+                    DpiStagesY = stages,
+                    IsXyIndependent = false,
+                    PollingRate = YjxRateCodeToHz(snap.RateCode),
+                    SupportedPollingRates = GetSupportedPollingRatesForModel(resolvedPid, name),
+                    MaxPollingRate = 8000
+                };
+            }
+        }
+
+        // 一次性写回全部板载档位并切换激活档：单次打开端点 + 单次 profile 提交，避免逐档反复握手。
+        public static bool UpdateYjxHardwareStages(int activeStage, int[] stages)
+        {
+            if (stages == null || stages.Length == 0) return false;
+            if (HardwareCommandBus.IsHardwareSandboxActive) return false;
+
+            lock (hidLock)
+            {
+                IntPtr handle;
+                int inLen;
+                int pid;
+                string productName;
+                if (!FindYjxEndpoint(out handle, out inLen, out pid, out productName)) return false;
+
+                IntPtr hEvent = CreateEvent(IntPtr.Zero, true, false, null);
+                bool ok = false;
+                try
+                {
+                    if (hEvent == IntPtr.Zero) return false;
+                    YjxSnapshot before = QueryYjx(handle, hEvent, inLen);
+                    byte[] profile = before.Profile;
+                    if (profile == null) profile = new byte[YjxProfileLen];
+
+                    int stageCount = stages.Length;
+                    if (stageCount > 5) stageCount = 5;
+                    for (int i = 0; i < stageCount; i++)
+                    {
+                        int dpi = stages[i];
+                        if (dpi < 50 || dpi > 36000) dpi = 800;
+                        int off = 5 + i * 2;
+                        if (off + 1 < YjxProfileLen)
+                        {
+                            profile[off] = (byte)(dpi & 0xFF);
+                            profile[off + 1] = (byte)((dpi >> 8) & 0xFF);
+                        }
+                    }
+
+                    int stage = activeStage;
+                    if (stage < 1) stage = 1;
+                    if (stage > stageCount) stage = stageCount;
+                    profile[4] = (byte)stage;
+
+                    YjxSendExpect(handle, hEvent, BuildYjxSetProfile(profile), inLen, 500, YjxCmdSetPerformance);
+                    Thread.Sleep(80);
+
+                    YjxSnapshot after = QueryYjx(handle, hEvent, inLen);
+                    ok = (after.Profile != null && after.CurrentStage == stage);
+                }
+                finally
+                {
+                    if (hEvent != IntPtr.Zero) RazerDeviceHelper.CloseHandle(hEvent);
+                    RazerDeviceHelper.CloseHandle(handle);
+                }
+                return ok;
+            }
         }
 
         public static string GetModelName(int pid, string productString, int cid, int mid)
