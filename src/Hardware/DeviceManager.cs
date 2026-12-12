@@ -1981,6 +1981,23 @@ namespace RazerBatteryTray
             }
             catch { }
 
+            // 2.55 Query VGN Yjx (蜻蜓 3 Pro 391D:1A03, FF01/0010 65B 易捷讯通道)
+            try
+            {
+                var vgnYjx = scanTimer.Time("VgnYjx", VgnDeviceHelper.QueryVgnYjxDeviceInfo);
+                if (vgnYjx != null && (vgnYjx.IsConnected || vgnYjx.IsDonglePresent))
+                {
+                    vgnYjx.Category = DeviceCategory.Mouse;
+                    vgnYjx.IsCustom = false;
+                    list.Add(vgnYjx);
+                    if (vgnYjx.BatteryPercent >= 0 && !vgnYjx.IsSleeping)
+                    {
+                        UpdateCustomDeviceBattery(vgnYjx.DeviceId, vgnYjx.BatteryPercent, vgnYjx.LastUpdated);
+                    }
+                }
+            }
+            catch { }
+
             // 2.6 Query NuPhy
             try
             {

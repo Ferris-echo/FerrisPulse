@@ -95,6 +95,8 @@ namespace RazerBatteryTray
 
                 HardwareDriverRegistry.RegisterDriver(new VgnMouseDriver());
 
+                HardwareDriverRegistry.RegisterDriver(new VgnYjxMouseDriver());
+
                 HardwareDriverRegistry.RegisterDriver(new VxeNearLinkDriver());
 
                 HardwareDriverRegistry.RegisterDriver(new FlydigiGamepadDriver());
@@ -1686,6 +1688,9 @@ namespace RazerBatteryTray
 
             if (FdasRuntimeHelper.IsFdasDevice(dev.DeviceId)) return false;
 
+            // 391D Yjx 通道由 VgnYjxMouseDriver 精确接管，禁止按 VGN 品牌兜底抢单。
+            if (VgnDeviceHelper.IsYjxDevice(dev.DeviceId)) return false;
+
             // VGN 品牌同时覆盖键盘与鼠标；本驱动只负责鼠标，键盘（Neon75 / N75 PRO / V108）必须走电量-only 路径。
             if (dev.Category != DeviceCategory.Mouse) return false;
 
@@ -1820,6 +1825,76 @@ namespace RazerBatteryTray
     }
 
 
+
+    // VGN 蜻蜓 3 Pro (391D:1A03) 专用 Yjx 易捷讯 65B 驱动。
+    // 与 CompX 0x3554 的 VgnMouseDriver 物理隔离：PID 精确仲裁 + IsYjxDevice 前缀复核，
+    // 能力/读写全部经 HardwareCommandBus 派发，UI 不需要任何品牌分支。
+    public sealed class VgnYjxMouseDriver : HardwareDriverBase
+    {
+        public override string DriverId { get { return "BuiltIn:VgnYjx"; } }
+
+        public override string Brand { get { return "VGN"; } }
+
+        public override int Priority { get { return 100; } }
+
+        public override bool IsExternalPackage { get { return false; } }
+
+        public override bool MatchesVidPid(int vid, int pid)
+        {
+            // V108 键盘同为 391D 但 PID 2A02，必须隔离在 Yjx 鼠标驱动之外。
+            return vid == 0x391D && pid == 0x1A03;
+        }
+
+        public override bool CanHandle(MouseBatteryInfo dev)
+        {
+            if (dev == null) return false;
+            if (FdasRuntimeHelper.IsFdasDevice(dev.DeviceId)) return false;
+            if (dev.Category != DeviceCategory.Mouse) return false;
+            return VgnDeviceHelper.IsYjxDevice(dev.DeviceId);
+        }
+
+        public override void PopulateCapabilities(MouseBatteryInfo dev)
+        {
+            if (dev == null) return;
+            if (dev.Capabilities == null) dev.Capabilities = new DeviceCapabilities();
+            if (string.IsNullOrEmpty(dev.DriverId)) dev.DriverId = DriverId;
+            dev.Capabilities.SupportsBattery = true;
+            dev.Capabilities.SupportsDpi = true;
+            dev.Capabilities.SupportsDpiStages = true;
+            dev.Capabilities.SupportsPollingRate = true;
+            dev.Capabilities.SupportedPollingRates = new int[] { 125, 250, 500, 1000, 2000, 4000, 8000 };
+        }
+
+        public override List<MouseBatteryInfo> QueryDevices()
+        {
+            List<MouseBatteryInfo> list = new List<MouseBatteryInfo>();
+            MouseBatteryInfo dev = VgnDeviceHelper.QueryVgnYjxDeviceInfo();
+            if (dev != null && (dev.IsConnected || dev.IsDonglePresent))
+            {
+                dev.Category = DeviceCategory.Mouse;
+                PopulateCapabilities(dev);
+                list.Add(dev);
+            }
+            return list;
+        }
+
+        public override bool SetDpi(MouseBatteryInfo dev, int dpiX, int dpiY, int stage)
+        {
+            if (stage > 0) return VgnDeviceHelper.SetYjxProfile(0, stage, dpiX);
+            int activeStage = (dev != null && dev.DpiStage > 0) ? dev.DpiStage : 1;
+            return VgnDeviceHelper.SetYjxProfile(0, activeStage, dpiX);
+        }
+
+        public override bool UpdateHardwareStages(MouseBatteryInfo dev, int activeStage, int[] stagesX, int[] stagesY)
+        {
+            return VgnDeviceHelper.UpdateYjxHardwareStages(activeStage, stagesX);
+        }
+
+        public override bool SetPollingRate(MouseBatteryInfo dev, int rateHz)
+        {
+            return VgnDeviceHelper.SetYjxProfile(rateHz, 0, 0);
+        }
+    }
 
     public sealed class FlydigiGamepadDriver : HardwareDriverBase
 
