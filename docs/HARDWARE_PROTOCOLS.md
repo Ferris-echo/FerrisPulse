@@ -334,3 +334,16 @@
 6. **VGN N75 PRO (`320F:5088`, PR #63, `@ZoveD`)、VGN V98 PRO (`320F:5088`, PR #61, `@747891392`) 与 LEOBOG GM5 PRO (`04F3:026F`, PR #63, `@ZoveD`)**：`320F:5088` 按产品串在 ATK V75X / VGN V98 PRO / VGN N75 PRO 间严格互斥；GM5 PRO 走 `0x000A/0x0000` 32B 推送帧（`[1]=awake`, `[4]=pct`）。
 7. **Endgame Gear XM2we (`3367:1961`, `EndgameGearDeviceHelper.cs`, PR #61, `@747891392`)**：双端点 Beken（Feature `0x08` TX / Interrupt IN `0x09` RX，`0x55` 校验和），通用游戏引擎已移出 `VID_ENDGAME_GEAR`。
 8. **因科特 Ironcat Zero (`25A7:FA7C`)、KZZI K75 (`3554:FA09` 指纹避让) 与 BLE Xbox 手柄 (`045E:0B13`, PR #55, `@Luoxia992`)**：`25A7:FA7C` 走 17B `0x09 0x04` 电量/毫伏（校验和 `0x55 - sum(0..15)`）；`3554:FA09` 先检测 KZZI `0x05` 指纹防误标为 G75 PRO；`BleDeviceHelper` 统一暴露 Xbox BLE (`0x180F`) 等蓝牙电量卡片。
+
+## AULA SC580PRO 三模鼠标 — Protocol=3 (CBMouse) 只读电量 (`.fp-driver.cs`, 2026-12-25 实机)
+
+- **型号/来源**：AULA（狼蛛）SC580PRO 官方配置程序 CBMouse.exe v1.0.3 的 `device/mouse/sc580pro/MS.ini`: `Protocol=3`、`Identify=4d,31,33,38` → ASCII `M138`、`Sensor=0x3311`（PAW3311）、`DpiNum=6`（800/1600/2400/3200/6400/12000）、`UsbRate=125,250,500,1000`。
+- **两个传输（VID 不同）**：USB 有线 `088D:062E`（product string `USB Gaming Mouse`）；2.4G 接收器 `089D:062F`（`Wireless-Receiver`）。FDAS JSON 的 `vendorId` 只能覆盖同一个 VID，故用 `.fp-driver.cs` 分两路枚举。
+- **配置/电量端点**：`UsagePage=0xFF02 / Usage=0x0000 / Input=33 / Output=33 / Interrupt`（另有 `FF01:0001 64/64` 厂商自定义通道，勿混）。
+  - `FdasRuntimeHelper.QueryDevicesForAdapter` 的筛选使用 `def.UsagePage != 0 && def.Usage != 0`，Usage==0x0000 会被跳过（会选中 0001:0002 的 8 字节鼠标集合而读失败）→ 本设备必须用 `.fp-driver.cs`。
+- **33B 帧格式（含首字节 Report ID 0x00）**：`buf[1]=cmd`，`buf[2]=status`（0=OK / 1=busy 等 300ms 重试 / 2=offline / 3=data error 等 100ms 重试），`buf[3]=0x01` 单包，`buf[4]=data length`，data 从 `buf[5]` 起，`buf[32]=sum(buf[5..31]) & 0xFF`。
+- **`0x30 GetDeviceInfo`**：TX `00 30 00 01 00 … 00`；RX 实测 `00 30 00 01 0B 4D 31 33 38 01 16 11 AA 02 64 01 … 22`
+  - `[5..8]=M138`；`[9..10]=01 16`（LE 0x1601，固件 1.6.01）；`[11]=0x11` 传感器 PAW3311；`[12]=0xAA` 未知；**`[13]=0x02` 充电状态（0 电池 / 1 充电 / 2 满电）**；**`[14]=0x64` 电量 100%**；`[15]=0x01` 在线。
+  - 实测时 USB 有线在线（100%，state=2）；2.4G 通道当时回 status 0x02（offline）。
+- `0x13 GetDPI` 也有响应（`00 13 00 01 19 02 1F 00 00 00 12 … 33`），但字段语义未完整解出，**未启用**；DPI / 回报率 / 灯效写命令未验证，不提供。
+- 实现/测试：`examples/adapters/aula_sc580pro.fp-driver.cs`、`tests/test_adapter_aula_sc580pro.ps1`。
