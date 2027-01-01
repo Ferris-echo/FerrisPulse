@@ -708,6 +708,13 @@ namespace RazerBatteryTray
             btnAudioSettings.Cursor = Cursors.Hand;
             btnAudioSettings.Visible = false;
             btnAudioSettings.Click += (s, e) => {
+                MouseBatteryInfo headset = btnAudioSettings.Tag as MouseBatteryInfo;
+                if (headset != null)
+                {
+                    using (HeadsetAudioForm editor = new HeadsetAudioForm(headset))
+                        editor.ShowDialog(this);
+                    return;
+                }
                 try { System.Diagnostics.Process.Start("ms-settings:sound"); }
                 catch { try { System.Diagnostics.Process.Start("mmsys.cpl"); } catch { } }
             };

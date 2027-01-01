@@ -1293,6 +1293,7 @@ namespace RazerBatteryTray
             // [P4b] 500ms 一拍：进出游戏的判定门槛仍是"连续 2 拍"，故延迟由 1~2s 降到 0.5~1.0s
             gameMonitorTimer.Interval = GameMonitorIntervalMs;
             gameMonitorTimer.Tick += (s, e) => {
+                HeadsetAudio.Tick();
                 if (!autoGameRateEnabled && !autoGameDpiEnabled && !autoGameCustomActionEnabled) { DiscardPendingGameOptTicket(); return; }
                 string probeDeviceId;
                 try
@@ -3270,6 +3271,8 @@ namespace RazerBatteryTray
                 if (btnAudioSettings != null)
                 {
                     btnAudioSettings.Visible = true;
+                    btnAudioSettings.Tag = info;
+                    btnAudioSettings.Text = "耳机音效  ·  麦克风与均衡器";
                     btnAudioSettings.SetBounds((int)(16 * dpiScale), row2Y, secW, btnH);
                 }
 

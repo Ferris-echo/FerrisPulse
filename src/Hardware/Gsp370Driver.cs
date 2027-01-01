@@ -1,6 +1,6 @@
 ﻿// ⚠️ AI 维护准则 (AI MAINTENANCE DIRECTIVE - DO NOT REMOVE) ⚠️
-// Sennheiser / EPOS GSP 370 电量查询。贡献：BlueQWQ。
-// 协议参考：NasirA1991/gsp370-tray (docs/protocol.md)。只使用 0x9C。
+// Sennheiser / EPOS GSP 370 电量查询与可选侧音。贡献：BlueQWQ。
+// 协议参考：NasirA1991/gsp370-tray (docs/protocol.md)。侧音不可回读。
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -32,7 +32,7 @@ namespace RazerBatteryTray
         {
             if (dev == null) return;
             dev.DriverId = DriverId;
-            dev.Capabilities = new DeviceCapabilities { SupportsBattery = true };
+            dev.Capabilities = new DeviceCapabilities { SupportsBattery = true, SupportsSidetone = true };
             dev.SupportsDpiWrite = false;
         }
 
@@ -100,21 +100,103 @@ namespace RazerBatteryTray
             return "EPOS:GSP370:" + instance.ToUpperInvariant().Replace('\\', ':');
         }
 
-        private MouseBatteryInfo QueryReceiver(string instance)
+        private static string PortName(string instance)
         {
             string path = @"SYSTEM\CurrentControlSet\Enum\" + instance + @"\Device Parameters";
             string name;
             using (RegistryKey key = Registry.LocalMachine.OpenSubKey(path))
                 name = key == null ? null : key.GetValue("PortName") as string;
-            if (name == null || !Regex.IsMatch(name, @"\ACOM[1-9][0-9]*\z")) return null;
+            return name != null && Regex.IsMatch(name, @"\ACOM[1-9][0-9]*\z") ? name : null;
+        }
 
-            int level = ReadBattery(name);
+        public static byte[][] SidetoneFrames(int percent)
+        {
+            if (percent < 0 || percent > 100) throw new ArgumentOutOfRangeException("percent");
+            int level = percent == 0 ? 0 : 6 + (percent - 1) * 10 / 99;
+            return new byte[][] {
+                new byte[] { 1, (byte)(percent == 0 ? 0xA1 : 0xA0), 0xFC, 0 },
+                new byte[] { 1, 0xA2, 0xFC, 1, (byte)level }
+            };
+        }
+
+        public static int Ack(byte[] bytes, int length, byte op)
+        {
+            if (bytes == null || length > bytes.Length) return 0;
+            for (int i = 0; i + 7 <= length; i++)
+                if (bytes[i] == 4 && bytes[i+1] == 14 && bytes[i+2] == 4 &&
+                    bytes[i+3] == 1 && bytes[i+4] == op && bytes[i+5] == 0xFC)
+                    return bytes[i+6] == 0 ? 1 : -1;
+            return 0;
+        }
+
+        private static bool SendAndConfirm(SerialPort port, byte[] frame)
+        {
+            Thread.Sleep(100);
+            port.Write(frame, 0, frame.Length);
+            byte[] buffer = new byte[256];
+            Stopwatch clock = Stopwatch.StartNew();
+            int used = 0;
+            while (used < buffer.Length)
+            {
+                int remaining = 1500 - (int)clock.ElapsedMilliseconds;
+                if (remaining <= 0) break;
+                port.ReadTimeout = remaining;
+                int n = port.Read(buffer, used, buffer.Length - used);
+                if (n == 0) break;
+                used += n;
+                int state = Ack(buffer, used, frame[1]);
+                if (state != 0) return state == 1;
+            }
+            return false;
+        }
+
+        public override bool ExecuteCustomAction(MouseBatteryInfo dev, string actionId, int value)
+        {
+            if (HardwareCommandBus.IsHardwareSandboxActive || !CanHandle(dev) || !dev.IsConnected ||
+                actionId != "sidetone" || value < 0 || value > 100 || !IsReceiver(dev.HardwareId) ||
+                dev.DeviceId != GetDeviceId(dev.HardwareId) ||
+                HardwareDriverRegistry.IsExternallyOwnedPath(dev.HardwareId)) return false;
+            // Never use a stale PortName after a dongle has been unplugged.
+            using (RegistryKey active = Registry.LocalMachine.OpenSubKey(UsbSerial))
+            {
+                if (active == null) return false;
+                for (int i = 0; i < (int)active.GetValue("Count", 0); i++)
+                {
+                    if (!string.Equals(active.GetValue(i.ToString()) as string, dev.HardwareId,
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                    string name = PortName(dev.HardwareId);
+                    if (name == null) return false;
+                    using (SerialPort port = CreatePort(name))
+                    {
+                        port.Open();
+                        port.DiscardInBuffer();
+                        Thread.Sleep(450);
+                        foreach (byte[] frame in SidetoneFrames(value))
+                            if (!SendAndConfirm(port, frame)) return false;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private readonly HashSet<string> connected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private MouseBatteryInfo QueryReceiver(string instance)
+        {
+            string name = PortName(instance);
+            if (name == null) return null;
+
+            int level;
+            lock (HardwareCommandBus.GetDeviceLock(new MouseBatteryInfo { HardwareFingerprint = instance }))
+                level = ReadBattery(name);
             if (level == Unknown) return null;
             string id = GetDeviceId(instance);
             DateTime updated = DateTime.Now;
             bool sleeping = level == Offline;
             if (sleeping)
             {
+                connected.Remove(instance);
                 bool charging;
                 string cachedName;
                 if (!DriverStateStore.TryLoadBatteryState(id, out level, out charging, out cachedName, out updated))
@@ -124,7 +206,18 @@ namespace RazerBatteryTray
             {
                 DriverStateStore.SaveBatteryState(id, level, false, "GSP 370");
             }
-            return CreateDevice(instance, level, sleeping, updated);
+            MouseBatteryInfo device = CreateDevice(instance, level, sleeping, updated);
+            if (!sleeping && connected.Add(instance))
+            {
+                int restore, value;
+                lock (HardwareCommandBus.GetDeviceLock(device))
+                {
+                    if (DriverStateStore.TryLoadCustomActionValue(id, "restoreSidetone", out restore) && restore == 1 &&
+                        DriverStateStore.TryLoadCustomActionValue(id, "sidetone", out value))
+                        HardwareCommandBus.ExecuteCustomAction(device, "sidetone", value);
+                }
+            }
+            return device;
         }
 
         private MouseBatteryInfo CreateDevice(string instance, int level, bool sleeping, DateTime updated)
@@ -142,17 +235,24 @@ namespace RazerBatteryTray
 
         public override List<MouseBatteryInfo> QueryDevices()
         {
+            lock (connected) return ScanReceivers();
+        }
+
+        private List<MouseBatteryInfo> ScanReceivers()
+        {
             List<MouseBatteryInfo> result = new List<MouseBatteryInfo>();
             if (HardwareCommandBus.IsHardwareSandboxActive) return result;
             // Only active usbser instances. Never probe arbitrary COM ports or the media-key HID.
             using (RegistryKey ports = Registry.LocalMachine.OpenSubKey(UsbSerial))
             {
-                if (ports == null) return result;
+                if (ports == null) { connected.Clear(); return result; }
+                HashSet<string> present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 int count = (int)ports.GetValue("Count", 0);
                 for (int i = 0; i < count; i++)
                 {
                     string instance = ports.GetValue(i.ToString()) as string;
                     if (!IsReceiver(instance) || HardwareDriverRegistry.IsExternallyOwnedPath(instance)) continue;
+                    present.Add(instance);
                     try
                     {
                         MouseBatteryInfo device = QueryReceiver(instance);
@@ -164,6 +264,7 @@ namespace RazerBatteryTray
                     catch (InvalidOperationException) { }
                     catch (ArgumentException) { }
                 }
+                connected.RemoveWhere(delegate(string id) { return !present.Contains(id); });
             }
             return result;
         }
