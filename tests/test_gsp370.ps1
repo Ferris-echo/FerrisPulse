@@ -17,6 +17,11 @@ foreach ($bad in 'USB\VID_1395&PID_00AB&MI_03\1','USB\VID_1395&PID_00AC&MI_04\1'
 }
 $ok = [byte[]](4,14,5,1,156,252,0,87)
 Check-Reply $ok 87
+Check-Reply (4,14,5,1,156,252,0,255) -1
+Check-Reply (4,14,6,1,156,252,0,88,1) -1
+Check-Reply (4,14,5,1,156,252,12,0) -2
+$query = $driver.GetType().GetField('Query',[Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+Assert ([BitConverter]::ToString($query) -eq '01-9C-FC-00') 'battery request'
 Check-Reply (4,233,0,4,232,0 + $ok) 87
 Check-Reply (4,14,5,1,156,252,0,0) 0
 Check-Reply (4,14,5,1,156,252,0,100) 100

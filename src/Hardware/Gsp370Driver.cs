@@ -66,6 +66,7 @@ namespace RazerBatteryTray
             {
                 port.WriteTimeout = 500;
                 port.Open();
+                port.DiscardInBuffer(); // Drop any reply left by a previous session.
                 Thread.Sleep(250); // 150 ms settle + 100 ms command pacing
                 port.Write(Query, 0, Query.Length);
                 Stopwatch timer = Stopwatch.StartNew();
