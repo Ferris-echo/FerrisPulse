@@ -60,14 +60,21 @@ namespace RazerBatteryTray
             return Unknown;
         }
 
+        private static SerialPort CreatePort(string name)
+        {
+            // With both control lines low the EPOS 00AB stopped answering until replugged.
+            return new SerialPort(name, 921600, Parity.None, 8, StopBits.One) {
+                DtrEnable = true, RtsEnable = true, WriteTimeout = 500
+            };
+        }
+
         private static int ReadBattery(string name)
         {
-            using (SerialPort port = new SerialPort(name, 921600, Parity.None, 8, StopBits.One))
+            using (SerialPort port = CreatePort(name))
             {
-                port.WriteTimeout = 500;
                 port.Open();
                 port.DiscardInBuffer(); // Drop any reply left by a previous session.
-                Thread.Sleep(250); // 150 ms settle + 100 ms command pacing
+                Thread.Sleep(550); // Allow the Windows usbser control lines to settle.
                 port.Write(Query, 0, Query.Length);
                 Stopwatch timer = Stopwatch.StartNew();
                 byte[] buffer = new byte[256];

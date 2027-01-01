@@ -44,7 +44,14 @@ Assert ([RazerBatteryTray.HardwareDriverRegistry]::ResolveDriver($dev).DriverId 
 $driver.PopulateCapabilities($dev)
 Assert ($dev.Capabilities.SupportsBattery -and !$dev.Capabilities.SupportsDpi -and !$dev.Capabilities.SupportsPollingRate) 'battery only'
 Assert ($driver.QueryDevices().Count -eq 0) 'sandbox'
-# Synthetic 88% and cached state, independent of the live receiver.
+# Verify settings without opening a physical port.
+$portFactory = $driver.GetType().GetMethod('CreatePort', [Reflection.BindingFlags]'NonPublic,Static')
+$port = $portFactory.Invoke($null, @('COM99'))
+try {
+    Assert (!$port.IsOpen -and $port.DtrEnable -and $port.RtsEnable) 'CDC control lines'
+    Assert ($port.BaudRate -eq 921600 -and $port.DataBits -eq 8 -and $port.StopBits -eq 'One' -and $port.Parity -eq 'None' -and $port.Handshake -eq 'None') 'serial settings'
+} finally { $port.Dispose() }
+# Windows EPOS 1395:00AB live capture: 04 0E 05 01 9C FC 00 58.
 Check-Reply (4,14,5,1,156,252,0,88) 88
 $factory = $driver.GetType().GetMethod('CreateDevice', [Reflection.BindingFlags]'NonPublic,Instance')
 $instance = 'USB\VID_1395&PID_00AB&MI_04\8&123&0&0004'

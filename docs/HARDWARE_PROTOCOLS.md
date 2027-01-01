@@ -338,7 +338,7 @@
 ## Sennheiser / EPOS GSP 370（贡献：@BlueQWQ）
 
 - 接收器使用 Windows 自带的 USB 串口驱动。只枚举当前 `usbser` 实例中匹配 `USB\VID_1395&PID_009A&MI_04` 或 `USB\VID_1395&PID_00AB&MI_04` 的设备，从设备参数读取 COM 号。不要向多媒体键 HID（MI_03）发命令。
-- 921600 baud，8N1，无流控。打开后等待 250 ms，再发送一次 `01 9C FC 00`。在 1500 ms 内合并分段回复，跳过异步事件。协议没有额外校验和。
+- 921600 baud，8N1，无流控。打开前启用 DTR 与 RTS，打开后清空接收缓冲并等待 550 ms，再发送一次 `01 9C FC 00`。在 1500 ms 内合并分段回复，跳过异步事件。协议没有额外校验和。
 - 成功帧 `04 0E 05 01 9C FC 00 xx` 的末字节为 0–100 的整数百分比。协议示例 `xx = 57`（十六进制）即 87%。状态 `0C` 表示关机或超出范围，仅在已有缓存时显示休眠设备并保留上次时间。充电状态未知。
 - 若 EPOS Gaming Suite 或其他进程独占 COM 口，本轮跳过，下轮重新枚举。驱动不会停止服务、修改设备设置或发送侧音命令。
-- 协议来源：[NasirA1991/gsp370-tray](https://github.com/NasirA1991/gsp370-tray/blob/5bf71d3b5bd7f0bbb4426d735204977852e00e2a/docs/protocol.md)（009A）。00AB 的设备身份已在 Windows 核对，电量通信待实机验证。回放用例见 `tests/test_gsp370.ps1`。
+- 协议来源：[NasirA1991/gsp370-tray](https://github.com/NasirA1991/gsp370-tray/blob/5bf71d3b5bd7f0bbb4426d735204977852e00e2a/docs/protocol.md)（009A）。Windows 实测 00AB 返回 `04 0E 05 01 9C FC 00 58`（88%）。首次查询未启用 DTR 与 RTS 时未收到响应，后续写入超时。重插接收器并启用两条控制线后，多次重新打开端口均成功。009A 尚未在 Windows 实测。回放用例见 `tests/test_gsp370.ps1`。
