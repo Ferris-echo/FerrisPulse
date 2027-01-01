@@ -1,0 +1,54 @@
+﻿# ⚠️ AI 维护准则 (AI MAINTENANCE DIRECTIVE - DO NOT REMOVE) ⚠️
+# GSP 370：纯回放，不访问设备，不写入生产缓存。
+$ErrorActionPreference = 'Stop'
+$env:FERRISPULSE_TEST_MODE = '1'
+$asm = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $PSScriptRoot '..\FerrisPulse.exe')))
+function Assert($condition, $message) { if (-not $condition) { throw $message } }
+$driver = New-Object RazerBatteryTray.Gsp370Driver
+function Check-Reply([byte[]]$frame, [int]$expected) {
+    $actual = [RazerBatteryTray.Gsp370Driver]::ParseBattery($frame, $frame.Length)
+    Assert ($actual -eq $expected) "Expected $expected, got $actual"
+}
+foreach ($pidHex in '009A','00ab') {
+    Assert ([RazerBatteryTray.Gsp370Driver]::IsReceiver("USB\VID_1395&PID_$pidHex&MI_04\8&123&0&0004")) $pidHex
+}
+foreach ($bad in 'USB\VID_1395&PID_00AB&MI_03\1','USB\VID_1395&PID_00AC&MI_04\1','USB\VID_1396&PID_009A&MI_04\1','USB\VID_1395&PID_009A&MI_040\1','HID\VID_1395&PID_009A&MI_04\1') {
+    Assert (-not [RazerBatteryTray.Gsp370Driver]::IsReceiver($bad)) $bad
+}
+$ok = [byte[]](4,14,5,1,156,252,0,87)
+Check-Reply $ok 87
+Check-Reply (4,233,0,4,232,0 + $ok) 87
+Check-Reply (4,14,5,1,156,252,0,0) 0
+Check-Reply (4,14,5,1,156,252,0,100) 100
+Check-Reply (4,14,4,1,156,252,12) -2
+Check-Reply (4,14,5,1,156,252,0,101) -1
+Check-Reply (4,14,5,1,156,252,1,50) -1
+Check-Reply (4,14,5,1,160,252,0,50) -1
+Check-Reply (4,14,4,1,156,252,0,50) -1
+Check-Reply (4,14,255,1,156,252,0 + $ok) 87
+for ($i=0; $i -lt 8; $i++) {
+    Assert ([RazerBatteryTray.Gsp370Driver]::ParseBattery($ok,$i) -eq -1) "partial $i"
+}
+[RazerBatteryTray.BuiltInDrivers]::EnsureRegistered()
+$dev = New-Object RazerBatteryTray.MouseBatteryInfo
+$dev.Category = 'Headset'
+$dev.Brand = 'EPOS'
+Assert (-not $driver.CanHandle($dev)) 'Do not claim all EPOS headsets'
+$dev.DriverId = $driver.DriverId
+Assert ([RazerBatteryTray.HardwareDriverRegistry]::ResolveDriver($dev).DriverId -eq $driver.DriverId) 'registration'
+$driver.PopulateCapabilities($dev)
+Assert ($dev.Capabilities.SupportsBattery -and !$dev.Capabilities.SupportsDpi -and !$dev.Capabilities.SupportsPollingRate) 'battery only'
+Assert ($driver.QueryDevices().Count -eq 0) 'sandbox'
+# Synthetic 88% and cached state, independent of the live receiver.
+Check-Reply (4,14,5,1,156,252,0,88) 88
+$factory = $driver.GetType().GetMethod('CreateDevice', [Reflection.BindingFlags]'NonPublic,Instance')
+$instance = 'USB\VID_1395&PID_00AB&MI_04\8&123&0&0004'
+$stamp = [datetime]'2026-11-01'
+$live = $factory.Invoke($driver, @($instance,88,$false,$stamp))
+$cached = $factory.Invoke($driver, @($instance,88,$true,$stamp))
+Assert ($live.IsConnected -and !$live.IsSleeping -and $live.BatteryPercent -eq 88 -and $live.IsChargingUnknown) 'live state'
+Assert ($cached.IsSleeping -and !$cached.IsConnected -and $cached.IsDonglePresent -and $cached.LastUpdated -eq $stamp) 'offline state'
+Assert ($cached.DeviceId -eq $live.DeviceId -and !$live.DeviceId.Contains('\')) 'stable ID'
+Assert ($driver.CanHandle($live) -and $live.Category -eq 'Headset' -and !$live.SupportsDpiWrite) 'headset only'
+Assert ([RazerBatteryTray.HardwareDriverRegistry]::ResolveDriver($live).DriverId -eq $driver.DriverId) 'driver resolution'
+Write-Host 'PASS GSP 370'
