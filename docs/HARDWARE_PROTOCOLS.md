@@ -334,3 +334,15 @@
 6. **VGN N75 PRO (`320F:5088`, PR #63, `@ZoveD`)、VGN V98 PRO (`320F:5088`, PR #61, `@747891392`) 与 LEOBOG GM5 PRO (`04F3:026F`, PR #63, `@ZoveD`)**：`320F:5088` 按产品串在 ATK V75X / VGN V98 PRO / VGN N75 PRO 间严格互斥；GM5 PRO 走 `0x000A/0x0000` 32B 推送帧（`[1]=awake`, `[4]=pct`）。
 7. **Endgame Gear XM2we (`3367:1961`, `EndgameGearDeviceHelper.cs`, PR #61, `@747891392`)**：双端点 Beken（Feature `0x08` TX / Interrupt IN `0x09` RX，`0x55` 校验和），通用游戏引擎已移出 `VID_ENDGAME_GEAR`。
 8. **因科特 Ironcat Zero (`25A7:FA7C`)、KZZI K75 (`3554:FA09` 指纹避让) 与 BLE Xbox 手柄 (`045E:0B13`, PR #55, `@Luoxia992`)**：`25A7:FA7C` 走 17B `0x09 0x04` 电量/毫伏（校验和 `0x55 - sum(0..15)`）；`3554:FA09` 先检测 KZZI `0x05` 指纹防误标为 G75 PRO；`BleDeviceHelper` 统一暴露 Xbox BLE (`0x180F`) 等蓝牙电量卡片。
+
+## Sennheiser / EPOS GSP 370（贡献：@BlueQWQ）
+
+- 接收器使用 Windows 自带的 USB 串口驱动。只枚举当前 `usbser` 实例中匹配 `USB\VID_1395&PID_009A&MI_04` 或 `USB\VID_1395&PID_00AB&MI_04` 的设备，从设备参数读取 COM 号。不要向多媒体键 HID（MI_03）发命令。
+- 921600 baud，8N1，无流控。打开前启用 DTR 与 RTS，打开后清空接收缓冲并等待 550 ms，再发送一次 `01 9C FC 00`。在 1500 ms 内合并分段回复，跳过异步事件。协议没有额外校验和。
+- 成功帧 `04 0E 05 01 9C FC 00 xx` 的末字节为 0–100 的整数百分比。协议示例 `xx = 57`（十六进制）即 87%。状态 `0C` 表示关机或超出范围，仅在已有缓存时显示休眠设备并保留上次时间。回复没有充电标志。仅在电量连续两次上升且间隔不超过 10 分钟时提示「充电中（估算）」，不影响低电量提醒。
+- 若 EPOS Gaming Suite 或其他进程独占 COM 口，本轮跳过，下轮重新枚举。单次诊断只查询电量，不修改设置。常规扫描在用户明确开启重连恢复时可恢复返听。
+- 协议来源：[NasirA1991/gsp370-tray](https://github.com/NasirA1991/gsp370-tray/blob/5bf71d3b5bd7f0bbb4426d735204977852e00e2a/docs/protocol.md)（009A）。Windows 实测 00AB 返回 `04 0E 05 01 9C FC 00 58`（88%）。首次查询未启用 DTR 与 RTS 时未收到响应，后续写入超时。重插接收器并启用两条控制线后，多次重新打开端口均成功。009A 尚未在 Windows 实测。回放用例见 `tests/test_gsp370.ps1`。
+
+### GSP 370 可选侧音（@BlueQWQ）
+
+协议参考同节的 gsp370-tray。0% 先发 01 A1 FC 00，其余先发 01 A0 FC 00。收到对应 04 0E 04 01 op FC 00 后发 01 A2 FC 01 level，再次确认。两条指令共用同一接收器句柄，指令前各等待 100 ms。level 为 0 或 6 + floor((percent − 1) × 10 / 99)。第二次确认成功后才记忆，未开启恢复时扫描不下发。只验证了协议回放，未在用户耳机上写入。

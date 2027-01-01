@@ -1293,6 +1293,7 @@ namespace RazerBatteryTray
             // [P4b] 500ms 一拍：进出游戏的判定门槛仍是"连续 2 拍"，故延迟由 1~2s 降到 0.5~1.0s
             gameMonitorTimer.Interval = GameMonitorIntervalMs;
             gameMonitorTimer.Tick += (s, e) => {
+                HeadsetAudio.Tick();
                 if (!autoGameRateEnabled && !autoGameDpiEnabled && !autoGameCustomActionEnabled) { DiscardPendingGameOptTicket(); return; }
                 string probeDeviceId;
                 try
@@ -2490,7 +2491,7 @@ namespace RazerBatteryTray
                 }
                 focusDeviceSelector.BatteryText = battText;
                 focusDeviceSelector.StatusText = dev.IsConnected 
-                    ? (dev.IsSleeping ? "休眠中" : ((dev.IsCharging || (dev.Brand == "NuPhy" && dev.BatteryPercent >= 100)) ? "充电中" : (dev.Category == DeviceCategory.Keyboard && dev.BatteryPercent < 0 ? "免驱在线" : "已连接"))) 
+                    ? (dev.IsSleeping ? "休眠中" : dev.ChargingEstimated ? dev.UnknownChargeText : ((dev.IsCharging || (dev.Brand == "NuPhy" && dev.BatteryPercent >= 100)) ? "充电中" : (dev.Category == DeviceCategory.Keyboard && dev.BatteryPercent < 0 ? "免驱在线" : "已连接")))
                     : "已离线";
                 focusDeviceSelector.Invalidate();
             }
@@ -2748,7 +2749,7 @@ namespace RazerBatteryTray
             string chgStr = lastInfo.IsSleeping ? "休眠待机 (移动唤醒)" : (lastInfo.IsCharging ? "正在充电" : "电池供电");
             if (!lastInfo.IsSleeping && lastInfo.IsChargingUnknown)
             {
-                chgPart = "充电状态未知";
+                chgPart = lastInfo.UnknownChargeText;
                 chgStr = chgPart;
             }
 
@@ -3270,6 +3271,8 @@ namespace RazerBatteryTray
                 if (btnAudioSettings != null)
                 {
                     btnAudioSettings.Visible = true;
+                    btnAudioSettings.Tag = info;
+                    btnAudioSettings.Text = "耳机音效  ·  麦克风与均衡器";
                     btnAudioSettings.SetBounds((int)(16 * dpiScale), row2Y, secW, btnH);
                 }
 
@@ -4409,7 +4412,7 @@ namespace RazerBatteryTray
                 lblBatteryBig.Text = "已连接 · 供电中";
                 lblBatteryBig.ForeColor = brandAccent;
 
-                if (info.IsChargingUnknown) mouseConnPill += " · 充电状态未知";
+                if (info.IsChargingUnknown) mouseConnPill += " · " + info.UnknownChargeText;
                 pillStatus.SetStatus(mouseConnPill, brandAccent);
                 pillStatus.Location = new Point(lblBatteryBig.Right + (int)(14 * dpiScale), (int)(54 * dpiScale));
 
@@ -4432,7 +4435,7 @@ namespace RazerBatteryTray
                 lblBatteryBig.Text = awakeBattDisplay;
                 lblBatteryBig.ForeColor = accentColor;
 
-                if (info.IsChargingUnknown) mouseConnPill += " · 充电状态未知";
+                if (info.IsChargingUnknown) mouseConnPill += " · " + info.UnknownChargeText;
                 pillStatus.SetStatus(mouseConnPill, accentColor);
                 pillStatus.Location = new Point(lblBatteryBig.Right + (int)(16 * dpiScale), (int)(56 * dpiScale));
 

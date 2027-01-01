@@ -66,6 +66,11 @@ namespace RazerBatteryTray
         public double ExactBatteryPercent { get; set; }
         public bool IsCharging { get; set; }
         public bool IsChargingUnknown { get; set; }
+        internal bool ChargingEstimated { get; set; }
+        internal string UnknownChargeText
+        {
+            get { return ChargingEstimated ? "充电中（估算）" : "充电状态未知"; }
+        }
         public DateTime LastUpdated { get; set; }
 
         public int Dpi { get; set; }

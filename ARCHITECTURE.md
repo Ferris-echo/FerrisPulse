@@ -174,3 +174,8 @@ D:\FerrisPulse · 灵脉\
    严禁通过遍历进程名暴力调用 `Process.Kill()`。必须使用系统命名全局互斥体 `Mutex("Global\\FerrisPulse_SingleInstance_Mutex")` 进行优雅管理。
 
 - `src/Hardware/Ds5DongleDeviceHelper.cs`: exact-endpoint and firmware-gated read-only F8/F9 battery driver, called by `SonyDeviceHelper`; registered as `BuiltIn:Ds5Dongle`.
+
+## 耳机音效（@BlueQWQ）
+
+- HeadsetAudioForm 通过设备能力展示侧音，经 HardwareCommandBus 派发。HeadsetEndpoint 按 GUID 使用 Core Audio，窗口释放时关闭峰值定时器并释放 COM 引用。
+- AudioCurve 解析有限的 EQ 数值格式。HeadsetAudio 生成按播放与录音端点隔离的可选 Equalizer APO 配置，复用 MainForm 的游戏定时器。未启用时不枚举应用。回放与临时目录测试见 tests/test_headset_audio.ps1。

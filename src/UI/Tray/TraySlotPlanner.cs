@@ -169,6 +169,10 @@ namespace RazerBatteryTray
             {
                 state = d.BatteryPercent >= 0 ? string.Format("{0}% (休眠待机)", d.BatteryPercent) : "休眠待机";
             }
+            else if (d.ChargingEstimated)
+            {
+                state = d.BatteryPercent + "% · " + d.UnknownChargeText;
+            }
             else if (d.IsCharging)
             {
                 state = d.BatteryPercent >= 0 ? string.Format("{0}% (充电中)", d.BatteryPercent) : "充电中";
