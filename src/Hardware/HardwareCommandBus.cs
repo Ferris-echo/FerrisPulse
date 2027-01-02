@@ -221,6 +221,14 @@ namespace RazerBatteryTray
             }
         }
 
+        internal static int ProbeHeadsetBattery(MouseBatteryInfo dev)
+        {
+            if (dev==null || IsHardwareSandboxActive) return -4;
+            var driver=HardwareDriverRegistry.ResolveDriver(dev) as Gsp370Driver;
+            if (driver==null) return -4;
+            lock (GetDeviceLock(dev)) return driver.ProbeBattery(dev.HardwareId);
+        }
+
         public static bool ExecuteCustomAction(MouseBatteryInfo dev, string actionId, int value)
         {
             if (dev == null || string.IsNullOrEmpty(actionId)) return false;

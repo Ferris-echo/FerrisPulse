@@ -22,6 +22,8 @@ namespace RazerBatteryTray
     public class DeviceCapabilities
     {
         public bool SupportsBattery { get; set; }
+        // 侧音设置独立于系统端点 EQ，不表示硬件支持回读。
+        public bool SupportsSidetone { get; set; }
         public bool SupportsDpi { get; set; }
         public bool SupportsDpiStages { get; set; }
         public bool SupportsXyIndependence { get; set; }

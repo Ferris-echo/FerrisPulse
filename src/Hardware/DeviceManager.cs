@@ -3,7 +3,7 @@
 // 所属区域: Hardware (硬件驱动层)
 // 核心职责:
 //   全品牌外设扫描调度中心：统一设备轮询、多设备优先级仲裁与缓存管理
-//   包含 Logitech MR0097 与 Keychron M6 内置专用驱动调度及物理身份合并。
+//   包含 EPOS GSP 370、Logitech MR0097 与 Keychron M6 内置专用驱动调度及物理身份合并。
 //   扫描链路带 ScanTelemetry 分段遥测（各品牌 helper 耗时 + HID 枚举次数 → scan_trace.log）。
 //   全量扫描有在途合流闸门（scanInFlight/pendingRescan）；自定义设备配置为只读缓存 + 启动期一次性迁移。
 // 依赖关系: 所有品牌 DeviceHelper, MouseBatteryInfo.cs
@@ -2827,6 +2827,15 @@ namespace RazerBatteryTray
                 }
             }
             catch { }
+
+            // GSP 370 uses the receiver's CDC-ACM control interface.
+            try
+            {
+                AddDiscoveredDevicesIfAbsent(list, scanTimer.Time("Gsp370", BuiltInDrivers.Gsp370.QueryDevices));
+            }
+            catch (UnauthorizedAccessException) { }
+            catch (System.Security.SecurityException) { }
+            catch (System.IO.IOException) { }
 
             // 2.13 Query Razer wireless headsets (BlackShark V2 Pro 2.4, 64B PA/PI protocol)
             try

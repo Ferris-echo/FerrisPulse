@@ -1713,6 +1713,7 @@ namespace RazerBatteryTray
         protected override void OnFormClosed(FormClosedEventArgs e)
 
         {
+            HeadsetAudio.Stop();
 
             isWakeupListenerRunning = false;
 

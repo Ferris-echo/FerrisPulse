@@ -8,7 +8,7 @@
 
 //   将软件内置的所有硬件协议 Helper (Razer, Logitech, Rapoo, Valkyrie, MCHOSE,
 
-//   NuPhy, VGN, Flydigi, Sony, Apple, HyperX, SteelSeries, ASUS, UniversalGaming)
+//   NuPhy, VGN, Flydigi, Sony, Apple, EPOS GSP 370, HyperX, SteelSeries, ASUS, UniversalGaming)
 
 //   封装为标准 IHardwareDriver 插件实例 (Priority = 100)，声明真实的
 
@@ -50,6 +50,8 @@ namespace RazerBatteryTray
 
 
 
+        internal static readonly Gsp370Driver Gsp370 = new Gsp370Driver();
+
         public static void EnsureRegistered()
 
         {
@@ -69,6 +71,8 @@ namespace RazerBatteryTray
                 HardwareDriverRegistry.RegisterDriver(new RazerMouseDriver());
 
                 HardwareDriverRegistry.RegisterDriver(new RazerHeadsetDriver());
+
+                HardwareDriverRegistry.RegisterDriver(Gsp370);
 
                 HardwareDriverRegistry.RegisterDriver(new LogitechMr0097Driver());
 
