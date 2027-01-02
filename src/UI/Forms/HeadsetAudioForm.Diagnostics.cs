@@ -22,8 +22,18 @@ namespace RazerBatteryTray
         private void BuildDiagnostics(Control page)
         {
             Title(page,"设备诊断",18);
-            checkSummary=Caption(page,"",145,15,352,32);
-            diagnose=Command(page,"一键检测",508,14,154,true);
+            checkSummary=Caption(page,"",145,15,265,32);
+            checkSummary.BringToFront();
+            var micTest=Command(page,"麦克风测试",411,14,126,false);
+            micTest.BringToFront();
+            micTest.Click+=delegate {
+                setupPanel.Visible=false;
+                systemPanel.Visible=true;
+                systemPanel.BringToFront();
+                testResult.Text=enabled.Checked ? testGuide : "请先勾选「启用 EQ」再开始测试。";
+                UpdateMonitorMode();
+            };
+            diagnose=Command(page,"一键检测",547,14,115,true);
             diagnose.Click+=delegate { RunChecks(); };
             Put(page,new Panel {BackColor=Line},22,58,640,1);
             for (int i=0;i<checks.Length;i++) {
@@ -98,9 +108,19 @@ namespace RazerBatteryTray
             var ep=menu.Current;
             if (menu.LostSelection) { Row(i,ErrorLevel,"原设备已断开","重新打开音效页，选择当前设备并保存"); return; }
             if (ep==null) { Row(i,Skip,"未选择","若需处理此端，请在对应页面选择设备"); return; }
-            string state=ApoDiagnostics.Binding(ep.Id,capture);
+            string state=ApoDiagnostics.ReadBinding(ep.Id,capture,true);
+            if (state=="已绑定" || state=="Voice Clarity") {
+                int hr=HeadsetEndpoint.MonitorSession.CheckFormat(ep.Id,capture);
+                if (hr!=0) {
+                    Row(i,ErrorLevel,hr.ToString("X8"),hr==unchecked((int)0x80040154)
+                        ? "音频组件未注册，请恢复原有效果包或修复驱动" : "无法读取音频格式，请检查设备和驱动");
+                    return;
+                }
+            }
             if (state=="设备离线") Row(i,ErrorLevel,state,"重连后重新打开音效页，选择设备并保存");
             else if (state=="音频增强已关闭") Row(i,ErrorLevel,"增强已关闭","在 Windows 声音设置中打开此设备的音频增强");
+            else if (capture && failedReading!=null && failedMic==ep.Id) Row(i,ErrorLevel,"未测到衰减",failedReading+" · 系统 EQ 待排查");
+            else if (state=="Voice Clarity") Row(i,Warn,"系统音效","Voice Clarity 可能绕过 EQ，建议保留并实测衰减");
             else if (state=="组件缺失") Row(i,ErrorLevel,state,"修复 Equalizer APO 后重新绑定");
             else if (state=="未绑定" || state=="未检测到绑定")
                 Row(i,Warn,state,installed ? "在「选择设备」中勾选"+(capture ? "录音" : "播放")+"设备，按提示重启" : "需要 EQ 时请先安装 Equalizer APO");
@@ -117,7 +137,8 @@ namespace RazerBatteryTray
                 if (microphone!=null) {
                     int levelNow=microphone.Level;
                     if (microphone.Muted || levelNow==0) Row(3,ErrorLevel,microphone.Muted ? "已静音" : "音量为零","在麦克风页取消静音或提高音量并应用");
-                    else Row(3,Good,levelNow+"%","用「开始试听」对比音效，硬件返听不经过 EQ");
+                    else if (failedReading!=null && failedMic==Selected(microphones)) Row(3,Good,levelNow+"%","试听可比较音色，通话效果未验证");
+                    else Row(3,Good,levelNow+"%","点击上方「麦克风测试」检查系统录音");
                     return;
                 }
             } catch (Exception) { }
@@ -130,10 +151,14 @@ namespace RazerBatteryTray
             installed=File.Exists(main);
             linked=false;
             bool haveSelector=false;
+            bool rn=RnNoise.Available();
+            RefreshRn(rn);
             try {
                 SelectorStartInfo(ApoInstallPath());
                 haveSelector=true;
-                Row(4,Good,"选择器就绪","Equalizer APO  ·  设备选择器文件齐全");
+                if (SelectedNoise==RnNoise.Mode && !rn)
+                    Row(4,ErrorLevel,"插件不可用","请核对 RNNoise 版本和安装路径，或关闭降噪");
+                else Row(4,Good,"选择器就绪",rn ? "Equalizer APO · RNNoise 1.22 已校验" : "Equalizer APO · 设备选择器文件齐全");
             } catch (Exception ex) {
                 Row(4,installed ? ErrorLevel : Warn,installed ? "选择器异常" : "未检测到组件",
                     installed ? (ex.Message.Contains("qwindows") ? "缺少 Qt 平台插件，请修复 Equalizer APO" : "缺少设备选择器，请修复 Equalizer APO") : "仅 EQ 需要安装，电量和耳机返听不受影响");
@@ -156,7 +181,10 @@ namespace RazerBatteryTray
                 else Row(5,Warn,"未接入","点击「备份并接入」，保留原有音效");
                 string extra=ApoDiagnostics.ExtraEffects(lines);
                 if (extra=="") Row(8,Good,"未发现叠加","仅检查主配置中的常用音效指令");
-                else Row(8,Warn,"可能叠加",extra+"，请核对音量和音色");
+                else {
+                    Row(8,Warn,"可能叠加",extra.Replace("example.txt","已加载示例音效").Replace(" + "," · "));
+                    tips.SetToolTip(advice[8],extra+"。额外音效可能改变音量或音色，程序会保留它们。");
+                }
             } catch (Exception) {
                 Row(5,ErrorLevel,"读取失败","请检查 config.txt 的读取权限");
                 Row(8,Skip,"未检测","主配置不可读");
@@ -180,11 +208,11 @@ namespace RazerBatteryTray
             if (!enabled.Checked) Row(7,Skip,"已关闭","勾选「启用 EQ」并保存后才会应用音效");
             else if (speakers.Current==null && microphones.Current==null) Row(7,Warn,"未选设备","请至少选择一个播放或录音设备");
             else if ((speakers.Current!=null && severity[1]>=Warn) || (microphones.Current!=null && severity[2]>=Warn))
-                Row(7,Warn,"检查设备","请核对上方的播放与录音设备提示");
-            else if (!linked || severity[6]!=Good) Row(7,Warn,"等待配置","请先完成主配置接入和设备匹配");
+                Row(7,Skip,"待验证","请查看上方的播放与录音设备提示");
+            else if (!linked || severity[6]!=Good) Row(7,Skip,"等待配置","请先完成主配置接入和设备匹配");
             else if (!String.IsNullOrWhiteSpace(HeadsetAudio.LastError)) Row(7,ErrorLevel,"上次应用失败",HeadsetAudio.LastError);
             else if (playDirty || micDirty) Row(7,Warn,"有未保存调整","点击「保存设置」保留调整，关闭会撤销试听");
-            else Row(7,Good,"已启用","耳机按住听原声，麦克风用「开始试听」对比");
+            else Row(7,Good,"已启用","耳机按住听原声，麦克风请用上方测试实测");
 
             selector.Visible=installed;
             versionLabel.Visible=!installed;
@@ -203,7 +231,8 @@ namespace RazerBatteryTray
                 if (severity[i]>=Warn && (first<0 || severity[i]>severity[first])) first=i;
             }
             checkSummary.Text=!diagnose.Enabled ? "正在检查设备与配置…" :
-                (errors+warnings>0 ? errors+" 项异常  ·  "+warnings+" 项提醒" : "已检查项正常")+
+                (errors>0 ? errors+" 项异常  ·  "+warnings+" 项提醒" :
+                    warnings>0 ? "无异常  ·  "+warnings+" 项提醒" : "已检查项正常")+
                 (severity[0]==Skip ? "  ·  未查连接" : "  ·  连接检测 "+receiverTime);
             status=first>=0 && first!=8 ? checks[first]+" · "+results[first].Text :
                 !enabled.Checked ? "EQ 已关闭" : "绑定与配置匹配，实际音效待试听";

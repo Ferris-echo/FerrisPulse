@@ -19,26 +19,18 @@ namespace RazerBatteryTray
         public AudioCurve Playback = new AudioCurve(), Recording = new AudioCurve();
         public AudioCurve CustomPlayback, CustomRecording, CustomPlayback2, CustomRecording2;
         public bool Enabled, Automatic;
-        public int NoiseMode;
-        // Read the legacy switch without writing a second, potentially conflicting filter.
-        public bool HighPass
+        // Old profile IDs 1..6 are retired. Never opt users into a plugin on upgrade.
+        private int noiseMode;
+        public int NoiseMode
         {
-            get { return NoiseMode == 1; }
-            set { if (value) NoiseMode = 1; else if (NoiseMode == 1) NoiseMode = 0; }
+            get { return noiseMode; }
+            set { noiseMode=value==RnNoise.Mode ? RnNoise.Mode : 0; }
         }
-        public bool ShouldSerializeHighPass() { return false; }
-        internal static readonly string[] NoiseNames = { "关闭", "弱", "中", "强" };
+        internal static readonly string[] NoiseNames = { "关闭", "AI · RNNoise" };
+        internal static int NoiseIndex(int mode) { return mode==RnNoise.Mode ? 1 : 0; }
         internal static string NoiseFilters(int mode)
         {
-            // Progressively restrict the speech band. These are static filters, not a gate.
-            switch (mode)
-            {
-                case 0: return "";
-                case 1: return "Filter: ON HP Fc 80 Hz\r\nFilter: ON HS Fc 8000 Hz Gain -2 dB\r\n";
-                case 2: return "Filter: ON HP Fc 125 Hz\r\nFilter: ON LS Fc 250 Hz Gain -4 dB\r\nFilter: ON HS Fc 6000 Hz Gain -6 dB\r\n";
-                case 3: return "Filter: ON HP Fc 180 Hz\r\nFilter: ON LS Fc 350 Hz Gain -8 dB\r\nFilter: ON HS Fc 4200 Hz Gain -12 dB\r\n";
-                default: throw new FormatException("无法识别麦克风降噪模式。");
-            }
+            return mode==RnNoise.Mode ? RnNoise.Directive() : "";
         }
         public string Rules = "";
         // Keep legacy names and indices so existing game rules keep their original sound.
@@ -148,9 +140,6 @@ namespace RazerBatteryTray
                 HeadsetProfile p = (HeadsetProfile)new XmlSerializer(typeof(HeadsetProfile)).Deserialize(r);
                 p.Playback.Render();
                 p.Recording.Render();
-                // Older hiss and mains presets have no exact equivalent.
-                if (p.NoiseMode >= 4 && p.NoiseMode <= 6) p.NoiseMode = 2;
-                if (p.NoiseMode < 0 || p.NoiseMode >= HeadsetProfile.NoiseNames.Length) p.NoiseMode = 0;
                 if (p.CustomPlayback != null) p.CustomPlayback.Render();
                 if (p.CustomRecording != null) p.CustomRecording.Render();
                 if (p.CustomPlayback2 != null) p.CustomPlayback2.Render();
@@ -160,14 +149,56 @@ namespace RazerBatteryTray
             }
         }
 
-        private static void Atomic(string path, string text)
+        internal sealed class BusyConfig : IOException
+        {
+            internal BusyConfig(string path, IOException cause)
+                : base(Path.GetFileName(path)+" 暂被占用，请关闭其他配置编辑器后重试。",cause) { }
+        }
+
+        // Only retry Windows sharing/lock violations. Re-read the expected content
+        // before replacing a file, including after a temporary lock is released.
+        private static T FileAccessRetry<T>(string path, Func<T> action)
+        {
+            for (int attempt=0;;attempt++)
+            {
+                try { return action(); }
+                catch (IOException ex)
+                {
+                    int code=System.Runtime.InteropServices.Marshal.GetHRForException(ex) & 65535;
+                    if (code!=32 && code!=33) throw;
+                    if (attempt==3) throw new BusyConfig(path,ex);
+                    Thread.Sleep(12 << attempt);
+                }
+            }
+        }
+
+        private static string ReadConfig(string path)
+        {
+            return FileAccessRetry(path,delegate {
+                using (var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete))
+                using (var reader=new StreamReader(stream,Encoding.UTF8,true)) return reader.ReadToEnd();
+            });
+        }
+
+        private static bool Managed(string text)
+        {
+            return text.StartsWith(Marker+"\r\n",StringComparison.Ordinal) ||
+                text.StartsWith(Marker+"\n",StringComparison.Ordinal);
+        }
+
+        private static void Atomic(string path, string text, string expected=null, bool createOnly=false)
         {
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 File.WriteAllText(temp, text, new UTF8Encoding(false));
-                if (File.Exists(path)) File.Replace(temp, path, null);
-                else File.Move(temp, path);
+                FileAccessRetry(path,delegate {
+                    if (expected!=null && (!File.Exists(path) || File.ReadAllText(path)!=expected))
+                        throw new IOException("配置内容已变化，已保留外部修改。请重新打开音效页。");
+                    if (!createOnly && (expected!=null || File.Exists(path))) File.Replace(temp,path,null);
+                    else File.Move(temp,path);
+                    return true;
+                });
             }
             finally { if (File.Exists(temp)) File.Delete(temp); }
         }
@@ -177,7 +208,7 @@ namespace RazerBatteryTray
         {
             string path = Path.Combine(directory, "config.txt");
             if (!File.Exists(path)) return false;
-            return ApoDiagnostics.IncludeCount(File.ReadAllLines(path)) == 1;
+            return ApoDiagnostics.IncludeCount(ReadConfig(path).Split('\n')) == 1;
         }
 
         // Explicit one-time opt-in only. Preserve every original byte, including BOMs and comments.
@@ -195,14 +226,14 @@ namespace RazerBatteryTray
             string owned = Path.Combine(directory, FileName);
             if (File.Exists(owned))
             {
-                if (!File.ReadAllText(owned).StartsWith(Marker + "\r\n", StringComparison.Ordinal))
-                    throw new IOException("音效文件已被其他配置占用。");
+                if (!Managed(ReadConfig(owned)))
+                    throw new IOException("FerrisPulse.txt 缺少管理标记，已保留原文件。");
             }
             else WriteManaged(directory, Marker + "\r\n");
             string backup = path + ".before-FerrisPulse." + DateTime.Now.ToString("yyyyMMddHHmmssfff") + ".bak";
             File.Copy(path, backup, false);
             string prefix = text.StartsWith("\uFEFF", StringComparison.Ordinal) ? "\uFEFF" : "";
-            Atomic(path, prefix + "Include: FerrisPulse.txt\r\nDevice: all\r\nChannel: all\r\n" + text.Substring(prefix.Length));
+            Atomic(path, prefix + "Include: FerrisPulse.txt\r\nDevice: all\r\nChannel: all\r\n" + text.Substring(prefix.Length), text.Substring(prefix.Length));
         }
 
         public static void LinkInstalled()
@@ -214,14 +245,15 @@ namespace RazerBatteryTray
         internal static void WriteManaged(string directory, string text)
         {
             string path = Path.Combine(directory, FileName);
+            string existing=null;
             if (File.Exists(path))
             {
-                string existing = File.ReadAllText(path);
-                if (!existing.StartsWith(Marker + "\r\n", StringComparison.Ordinal))
+                existing = ReadConfig(path);
+                if (!Managed(existing))
                     throw new IOException("同名文件来自其他配置，已保留原文件。");
                 if (existing == text) return;
             }
-            Atomic(path, text);
+            Atomic(path, text, existing, existing==null);
         }
 
         public static string Apply(HeadsetProfile profile)
@@ -248,6 +280,8 @@ namespace RazerBatteryTray
                     return "本机预设已保存，EQ 未启用。";
                 WriteManaged(directory, text);
                 preview = null;
+                if (ReadConfig(Path.Combine(directory,FileName))!=text)
+                    throw new IOException("音效配置与写入值不一致，请检查其他编辑器。");
                 if (!IsLinked(directory)) return "已生成音效配置。请在「诊断」页点击「备份并接入」。";
                 return profile.Enabled ? "已写入 EQ 配置。请确认设备选择器已启用目标端点。" : "已关闭当前 EQ，其他配置保留。";
             }

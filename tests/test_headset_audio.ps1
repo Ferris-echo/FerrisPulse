@@ -37,7 +37,7 @@ $profile.Enabled=$true
 Reject { $profile.Render(-1) }
 $profile.Output=[Guid]::NewGuid()
 $profile.Input=[Guid]::NewGuid()
-$profile.HighPass=$true
+$profile.NoiseMode=0
 $profile.Playback=$eq
 $profile.Recording=$peq
 $profile.Rules="cs2.exe = FPS" + [Environment]::NewLine + "Player = 音乐"
@@ -56,8 +56,12 @@ foreach ($id in @($profile.Output,$profile.Input)) {
     Assert (($base -split [Environment]::NewLine) -contains $route) 'match whole endpoint tokens with or without braces'
     Assert (($game -split [Environment]::NewLine) -contains $route) 'game endpoint token'
 }
-Assert (!$base.Contains('Device: all') -and $base.Contains('HP Fc 80 Hz')) 'isolated endpoint'
+Assert (!$base.Contains('Device: all') -and !$base.Contains('HP Fc')) 'isolated endpoint'
 $diag = [RazerBatteryTray.HeadsetProfile].Assembly.GetType('RazerBatteryTray.ApoDiagnostics')
+$packCheck=$diag.GetMethod('IsVoiceClarity',[Reflection.BindingFlags]'NonPublic,Static')
+Assert ($packCheck.Invoke($null,@('SWD\DRIVERENUM\{fixture}#VocaEffectPack&1&0'))) 'detect Voice Clarity override'
+Assert (-not $packCheck.Invoke($null,@(''))) 'default device effects'
+Assert (-not $packCheck.Invoke($null,@('SWD\DRIVERENUM\{fixture}#OtherEffectPack&1&0'))) 'unrelated effect pack'
 $check = $diag.GetMethod('Matches',[Reflection.BindingFlags]'NonPublic,Static')
 $lines = [string[]]($base -split [Environment]::NewLine)
 Assert ($check.Invoke($null,@($lines,$profile.Output,$profile.Input))) 'matching endpoint pair'
@@ -147,6 +151,50 @@ try {
     Assert ($cut.Gains[1] -eq -15 -and $bass.Gains[1] -eq 5 -and $cut.Gains[6] -eq $bass.Gains[6]) 'temporary bass cut'
     Assert ($cut.Render().StartsWith('Preamp: -5 dB')) 'hold retains preamp'
     $monitor=$audio.Assembly.GetType('RazerBatteryTray.HeadsetEndpoint+MonitorSession')
+    $previewType=$audio.Assembly.GetType('RazerBatteryTray.MicPreviewFilter')
+    $process=$previewType.GetMethod('Process')
+    function Measure-LocalTone($curve,[int]$mode,[int]$hz){
+        $filter=[Activator]::CreateInstance($previewType,@($curve,$mode))
+        $tone=[int16[]]::new(9600)
+        for($j=0;$j -lt $tone.Length;$j++){ $tone[$j]=4000*[Math]::Sin(2*[Math]::PI*$hz*$j/48000) }
+        $null=$process.Invoke($filter,@($tone,$tone.Length))
+        $sum=0.0
+        for($j=4800;$j -lt $tone.Length;$j++){ $sum+=[double]$tone[$j]*$tone[$j] }
+        return [Math]::Sqrt($sum/4800)
+    }
+    $flat=[RazerBatteryTray.AudioCurve]::Preset(0)
+    $rms=Measure-LocalTone $flat 0 80
+    Assert ([Math]::Abs($rms-2828) -lt 2) 'flat local preview is unity'
+    $clear=[RazerBatteryTray.AudioCurve]::VoicePreset()
+    Assert ((Measure-LocalTone $clear 0 4000) -gt 3*(Measure-LocalTone $clear 0 125)) 'clear voice changes the local spectrum'
+    $failure=$monitor.GetMethod('Failure',[Reflection.BindingFlags]'NonPublic,Static')
+    $unregistered=$failure.Invoke($null,@('麦克风',[int]0x80040154))
+    Assert ($unregistered -match '麦克风.*80040154.*未注册' -and $unregistered -notmatch '独占') 'registration failure is distinct from exclusive access'
+    Assert ($failure.Invoke($null,@('耳机',[int]0x8889000A)) -match '耳机.*占用') 'report busy playback endpoint'
+    $window=$monitor.GetNestedType('LevelWindow',[Reflection.BindingFlags]'NonPublic')
+    $level=[Activator]::CreateInstance($window,$true)
+    $privateInstance=[Reflection.BindingFlags]'NonPublic,Instance'
+    $add=$window.GetMethod('Add',$privateInstance)
+    $db=$window.GetField('TenthsDb',$privateInstance)
+    $samples=[int16[]](@(10000,-10000)*14400)
+    $add.Invoke($level,@($samples,28800,$false))
+    $before=$db.GetValue($level)
+    $samples=[int16[]](@(631,-631)*14400)
+    $add.Invoke($level,@($samples,28800,$false))
+    Assert ([Math]::Abs(($db.GetValue($level)-$before)+240) -le 1) 'monitor measures 24 dB input drop'
+    $add.Invoke($level,@($samples,28800,$true))
+    Assert ($db.GetValue($level) -eq -1200) 'silent packets never reuse old samples'
+    $retry=$audio.Assembly.GetType('RazerBatteryTray.HeadsetAudioForm').GetMethod('NeedsCaptureRetry',[Reflection.BindingFlags]'NonPublic,Static')
+    Assert ($retry.Invoke($null,@([double]0.2,$false))) 'near-zero change triggers reopen'
+    Assert (-not $retry.Invoke($null,@([double]0,$true))) 'only one reopen per measurement'
+    Assert (-not $retry.Invoke($null,@([double]-24,$false))) 'expected attenuation needs no reopen'
+    $sessionStub=[Runtime.Serialization.FormatterServices]::GetUninitializedObject($monitor)
+    $field=$monitor.GetField('InputLevel',$privateInstance)
+    $field.SetValue($sessionStub,$level)
+    $monitor.GetMethod('RefreshCapture',$privateInstance).Invoke($sessionStub,@())
+    $fresh=$field.GetValue($sessionStub)
+    $add.Invoke($level,@($samples,28800,$false))
+    Assert ($window.GetField('Completed',$privateInstance).GetValue($fresh) -eq 0) 'old stream cannot populate retry measurement'
     $stereo=$monitor.GetMethod('Stereo',[Reflection.BindingFlags]'NonPublic,Static')
     $mono=[Int16[]]@(-32768,0,32767)
     $lr=[Int16[]]@(0,0,0,0,0,0)
@@ -196,6 +244,17 @@ try {
         Assert ([IO.File]::ReadAllText($owned) -eq $draft) 'release restores draft'
     }
     $voice = [RazerBatteryTray.AudioCurve]::VoicePreset()
+    $compareMic = $voice.GetType().GetMethod('MicComparison',$flags)
+    $dry = $compareMic.Invoke($voice,@($false))
+    $quiet = $compareMic.Invoke($voice,@($true))
+    Assert ($dry.Preamp -eq -5 -and ($dry.Gains | Where-Object {$_ -ne 0}).Count -eq 0) 'mic bypass keeps headroom'
+    Assert ($quiet.Preamp -eq -29 -and ($quiet.Gains -join ',') -eq ($voice.Gains -join ',')) 'mic test attenuates without changing curve'
+    $listen.Invoke($session,@($profile.Output,$null,$profile.Input,$quiet,0,$false))
+    $attenuated = [IO.File]::ReadAllText($owned)
+    Assert ($attenuated.Contains("Preamp: -29 dB") -and !$attenuated.Contains("HP Fc")) "mic test without old filters"
+    Assert (($attenuated -split 'Device: ')[1] -eq ($base -split 'Device: ')[1]) 'mic test leaves output unchanged'
+    $listen.Invoke($session,@($profile.Output,$null,$profile.Input,$dry,0,$false))
+    Assert (![IO.File]::ReadAllText($owned).Contains('HP Fc')) 'mic bypass removes noise filter'
     $listen.Invoke($session,@($profile.Output,$null,$profile.Input,$voice,0,$false))
     $micDraft = [IO.File]::ReadAllText($owned)
     Assert ($micDraft.Contains($voice.Render())) 'voice preset'
@@ -204,30 +263,118 @@ try {
     $preset=[RazerBatteryTray.AudioCurve].GetMethod('MicrophonePreset',[Reflection.BindingFlags]'NonPublic,Static')
     $voices=foreach ($i in 0..2){$preset.Invoke($null,@($i)).Render()}
     Assert (($voices | Sort-Object -Unique).Count -eq 3) 'distinct voices'
-    $trial=$serializer.Deserialize([IO.StringReader]::new($buffer.ToString().Replace('<NoiseMode>1</NoiseMode>','<HighPass>true</HighPass>')))
-    Assert ($trial.NoiseMode -eq 1) 'legacy high pass'
-    $trial.Enabled=$true
+    $trial=$serializer.Deserialize([IO.StringReader]::new($buffer.ToString().Replace('<NoiseMode>0</NoiseMode>','<HighPass>true</HighPass>')))
+    Assert ($trial.NoiseMode -eq 0) 'legacy switch safely disabled'
+    foreach ($legacyMode in 1..6) {
+        $oldXml=$buffer.ToString().Replace('<NoiseMode>0</NoiseMode>',"<NoiseMode>$legacyMode</NoiseMode>")
+        Assert ($serializer.Deserialize([IO.StringReader]::new($oldXml)).NoiseMode -eq 0) 'retired filters never select AI'
+    }
     $trial.Playback=$eq
     $trial.Recording=$voice
-    $variants=foreach ($mode in 0..3) {
-        $trial.NoiseMode=$mode
-        [void]$listen.Invoke($session,@($profile.Output,$null,$profile.Input,$voice,$mode,$false))
-        $preview=[IO.File]::ReadAllText($owned)
-        Assert ($preview -ceq $trial.Render(-1)) "preview matches saved filters $mode"
-        $xml=[IO.StringWriter]::new()
-        $serializer.Serialize($xml,$trial)
-        Assert ($serializer.Deserialize([IO.StringReader]::new($xml.ToString())).NoiseMode -eq $mode) 'noise roundtrip'
-        $preview
+    $off=$trial.Render(-1)
+    Assert ($off -ceq $micDraft) 'disabled noise leaves voice EQ intact'
+    $trial.Recording=$dry
+    $bypassed=$trial.Render(-1)
+    $trial.Recording=$voice
+    $trial.NoiseMode=7
+    $xml=[IO.StringWriter]::new()
+    $serializer.Serialize($xml,$trial)
+    Assert ($serializer.Deserialize([IO.StringReader]::new($xml.ToString())).NoiseMode -eq 7) 'AI mode keeps old ids reserved'
+    $rn=$audio.Assembly.GetType('RazerBatteryTray.RnNoise')
+    $installer=$audio.Assembly.GetType('RazerBatteryTray.RnNoiseInstaller')
+    $extract=$installer.GetMethod('Extract',$static)
+    $writeNew=$installer.GetMethod('WriteNew',$static)
+    Reject { $extract.Invoke($null,(,[byte[]]@(1,2,3))) }
+    $staged=Join-Path $dir 'rn-install-test.tmp'
+    Reject { $writeNew.Invoke($null,@($staged.ToString(),[byte[]]@(0,1,2))) }
+    Assert (!(Test-Path $staged)) 'invalid DLL cannot be staged'
+    if ($env:FERRISPULSE_TEST_RNZIP) {
+        $archive=[IO.File]::ReadAllBytes($env:FERRISPULSE_TEST_RNZIP)
+        $plugin=$extract.Invoke($null,(,$archive))
+        $writeNew.Invoke($null,@($staged.ToString(),$plugin))
+        Assert ((Get-FileHash $staged).Hash -eq '02A4717D1D1B5140A7B1ED4D64D2FBED4AF8838249F6777DB5DF183511928CB6') 'pinned mono VST2'
+        Reject { $writeNew.Invoke($null,@($staged.ToString(),$plugin)) }
+        $archive[100]=$archive[100] -bxor 1
+        Reject { $extract.Invoke($null,(,$archive)) }
+        'PASS RNNoise installer'
     }
-    Assert ($variants.Count -eq 4 -and ($variants | Sort-Object -Unique).Count -eq 4) 'distinct filters'
-    Assert ($variants[1].Contains('HP Fc 80 Hz') -and $variants[1].Contains('HS Fc 8000 Hz Gain -2 dB')) 'light'
-    Assert ($variants[2].Contains('HP Fc 125 Hz') -and $variants[2].Contains('HS Fc 6000 Hz Gain -6 dB')) 'medium'
-    Assert ($variants[3].Contains('HP Fc 180 Hz') -and $variants[3].Contains('HS Fc 4200 Hz Gain -12 dB')) 'strong'
-    $trial.NoiseMode=4
-    Reject { $trial.Render(-1) }
+    $available=$rn.GetMethod('Available',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,@())
+    if($available) {
+        $ai=$trial.Render(-1)
+        Assert (($ai -split 'Device: ')[1] -ceq ($off -split 'Device: ')[1]) 'RNNoise never on playback'
+        Assert (($ai -split 'Device: ')[2].Contains('VSTPlugin: Library FerrisPulse_RNNoise_mono_1_22.dll')) 'fixed microphone VST'
+        Assert (!$ai.Contains('HP Fc')) 'AI excludes static wind filters'
+        $listen.Invoke($session,@($profile.Output,$null,$profile.Input,$voice,7,$false))
+        Assert ([IO.File]::ReadAllText($owned) -ceq $ai) 'live matches saved AI'
+        $listen.Invoke($session,@($profile.Output,$null,$profile.Input,$voice,0,$false))
+        Assert (![IO.File]::ReadAllText($owned).Contains('VSTPlugin:')) 'bypass removes plugin'
+        if ($env:FERRISPULSE_TEST_RNNOISE -eq '1') {
+            $hostType=$audio.Assembly.GetType('RazerBatteryTray.RnNoisePreview')
+            $runPlugin=$hostType.GetMethod('Process',$privateInstance)
+            foreach ($size in 480,720) {
+                $fx=[Activator]::CreateInstance($hostType,$true)
+                try {
+                    $random=[Random]::new(42)
+                    $noiseEnergy=0.0
+                    $sweepEnergy=0.0
+                    for ($packet=1;$packet -le 320;$packet++) {
+                        $samples=[int16[]]::new($size)
+                        for ($i=0;$i -lt $size;$i++) {
+                            if ($packet -le 150) { $samples[$i]=$random.Next(-3000,3001) }
+                            else {
+                                $time=(($packet-151)*$size+$i)/48000.0
+                                $samples[$i]=26000*[Math]::Sin([Math]::PI*10000*$time*$time)
+                            }
+                        }
+                        $null=$runPlugin.Invoke($fx,@($samples,$size))
+                        if ($packet -gt 150) { foreach ($v in $samples) { $sweepEnergy+=[double]$v*$v } }
+                        elseif ($packet -gt 100) { foreach ($v in $samples) { $noiseEnergy+=[double]$v*$v } }
+                    }
+                    Assert ($noiseEnergy -lt 5e9 -and $sweepEnergy -gt 1e8) 'RNNoise attenuates noise without muting all synthetic input'
+                } finally { $fx.Dispose() }
+            }
+            'PASS RNNoise native preview'
+        }
+    } else { Reject { $trial.Render(-1) } }
     $restore.Invoke($session,@())
     Assert ([IO.File]::ReadAllText($owned) -ceq $base) 'close restores original'
     Assert ((Get-FileHash $main).Hash -eq $mainHash) 'never change main config'
+    # A shared reader can block replacement without blocking a read.
+    Add-Type -TypeDefinition @'
+using System.IO;
+using System.Threading;
+public static class TemporaryEqReader {
+    public static void Hold(string path) {
+        FileStream file=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        ThreadPool.QueueUserWorkItem(delegate { Thread.Sleep(30); file.Dispose(); });
+    }
+}
+'@
+    $micArgs=@($profile.Output,$null,$profile.Input,$voice,0,$false)
+    [TemporaryEqReader]::Hold($owned)
+    $listen.Invoke($session,$micArgs)
+    Assert ([IO.File]::ReadAllText($owned) -ceq $off) 'recover after short read lock'
+    $held=[IO.File]::Open($owned,'Open','Read','Read')
+    try {
+        $micArgs[3]=$dry
+        $busy=$false
+        try { $listen.Invoke($session,$micArgs) } catch {
+            $busy=$_.Exception.InnerException.GetType().Name -eq 'BusyConfig'
+        }
+        Assert $busy 'persistent sharing violation reported separately'
+        Assert ([IO.File]::ReadAllText($owned) -ceq $off) 'retain prior preview during contention'
+    } finally { $held.Dispose() }
+    $listen.Invoke($session,$micArgs)
+    Assert ([IO.File]::ReadAllText($owned) -ceq $bypassed) 'resume after lock'
+    [TemporaryEqReader]::Hold($owned)
+    $restore.Invoke($session,@())
+    Assert ([IO.File]::ReadAllText($owned) -ceq $base) 'restore after transient lock'
+    $lf=$base.Replace("`r`n","`n")
+    [IO.File]::WriteAllText($owned,$lf)
+    $other=$sessionType.GetConstructors($flags)[0].Invoke(@($dir.ToString()))
+    $listen.Invoke($other,$micArgs)
+    $restore.Invoke($other,@())
+    Assert ([IO.File]::ReadAllText($owned) -ceq $lf) 'preserve LF when closing'
     [IO.File]::WriteAllText($owned,'unrelated config')
     Reject { $restore.Invoke($session,@()) }
     Reject { $write.Invoke($null,@($dir.ToString(),$game.ToString())) }

@@ -109,7 +109,7 @@ namespace RazerBatteryTray
             return name != null && Regex.IsMatch(name, @"\ACOM[1-9][0-9]*\z") ? name : null;
         }
 
-        // Query only. A normal scan may also restore a saved sidetone setting.
+        // Diagnostics query battery only.
         internal int ProbeBattery(string instance)
         {
             if (HardwareCommandBus.IsHardwareSandboxActive || !IsReceiver(instance) ||
@@ -200,7 +200,6 @@ namespace RazerBatteryTray
             return false;
         }
 
-        private readonly HashSet<string> connected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // FC9C reports only a percentage. Keep this UI hint separate from hardware
         // charging state, cached battery readings and low-battery notifications.
@@ -245,7 +244,6 @@ namespace RazerBatteryTray
             bool sleeping = level == Offline;
             if (sleeping)
             {
-                connected.Remove(instance);
                 trends.Remove(instance);
                 bool charging;
                 string cachedName;
@@ -257,16 +255,6 @@ namespace RazerBatteryTray
                 DriverStateStore.SaveBatteryState(id, level, false, "GSP 370");
             }
             MouseBatteryInfo device = CreateDevice(instance, level, sleeping, updated);
-            if (!sleeping && connected.Add(instance))
-            {
-                int restore, value;
-                lock (HardwareCommandBus.GetDeviceLock(device))
-                {
-                    if (DriverStateStore.TryLoadCustomActionValue(id, "restoreSidetone", out restore) && restore == 1 &&
-                        DriverStateStore.TryLoadCustomActionValue(id, "sidetone", out value))
-                        HardwareCommandBus.ExecuteCustomAction(device, "sidetone", value);
-                }
-            }
             return device;
         }
 
@@ -287,7 +275,7 @@ namespace RazerBatteryTray
 
         public override List<MouseBatteryInfo> QueryDevices()
         {
-            lock (connected) return ScanReceivers();
+            lock (trends) return ScanReceivers();
         }
 
         private List<MouseBatteryInfo> ScanReceivers()
@@ -297,7 +285,7 @@ namespace RazerBatteryTray
             // Only active usbser instances. Never probe arbitrary COM ports or the media-key HID.
             using (RegistryKey ports = Registry.LocalMachine.OpenSubKey(UsbSerial))
             {
-                if (ports == null) { connected.Clear(); trends.Clear(); return result; }
+                if (ports == null) { trends.Clear(); return result; }
                 HashSet<string> present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 int count = (int)ports.GetValue("Count", 0);
                 for (int i = 0; i < count; i++)
@@ -318,7 +306,6 @@ namespace RazerBatteryTray
                 }
                 foreach (string key in new List<string>(trends.Keys))
                     if (!present.Contains(key)) trends.Remove(key);
-                connected.RemoveWhere(delegate(string id) { return !present.Contains(id); });
             }
             return result;
         }

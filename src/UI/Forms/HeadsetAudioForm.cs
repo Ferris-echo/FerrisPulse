@@ -19,7 +19,7 @@ namespace RazerBatteryTray
         private readonly CurveEditor playback, recording;
         private readonly EndpointMenu speakers, microphones;
         private readonly ModernDarkDropdown noiseMode;
-        private readonly ModernCheckBox enabled, automatic, mute, restore;
+        private readonly ModernCheckBox enabled, automatic, mute;
         private readonly TactileSmoothSliderControl level;
         private readonly ModernProgressBar meter;
         private readonly TextBox rules;
@@ -121,7 +121,9 @@ namespace RazerBatteryTray
 
         private void SelectPage(int index)
         {
-            if (index != 1) StopMonitor();
+            if (index!=current || index!=1) StopMonitor();
+            systemPanel.Visible=false;
+            setupPanel.Visible=true;
             if (index == 3) { RefreshSetup(); if (download == null) notice.Text = ConnectionText(false); }
             current=index;
             for (int i=0;i<pages.Count;i++)
@@ -208,7 +210,7 @@ namespace RazerBatteryTray
             var controls=Put(input,new Panel { BackColor=Surface },12,12,660,418);
             var tune=Put(input,new Panel { BackColor=Surface, Visible=false },12,12,660,418);
             var games = Page("应用预设",246,110);
-            var setup = Page("接入",360,110);
+            var setup = setupPanel=Put(Page("接入",360,110),new Panel { BackColor=Surface },12,12,660,418);
             speakers = Endpoint(output,false,profile.Output);
             microphones = Endpoint(controls,true,profile.Input);
             playback = new CurveEditor(output,profile.Playback,profile.CustomPlayback,profile.CustomPlayback2,tips,null,notice);
@@ -216,18 +218,19 @@ namespace RazerBatteryTray
             Command(controls,"高级调音  ›",538,20,124,false).Click+=delegate { controls.Visible=false; tune.Visible=true; };
             Command(tune,"‹  返回麦克风",22,20,140,false).Click+=delegate { tune.Visible=false; controls.Visible=true; };
             Caption(tune,"麦克风均衡器",190,20,150,34).ForeColor=Ink;
-            Caption(controls,"降噪",354,271,49,34).ForeColor=Ink;
+            Caption(controls,"降噪",354,186,49,34).ForeColor=Ink;
             Caption(tune,"降噪",354,20,49,34).ForeColor=Ink;
-            noiseMode=Put(controls,new ModernDarkDropdown { BackColor=Surface, AccessibleName="麦克风降噪" },450,271,212,34);
+            noiseMode=Put(controls,new ModernDarkDropdown { BackColor=Surface, AccessibleName="麦克风降噪" },450,186,212,34);
             var advancedNoise=Put(tune,new ModernDarkDropdown { BackColor=Surface, AccessibleName="麦克风降噪" },450,20,212,34);
             foreach (var menu in new[] {noiseMode,advancedNoise}) {
                 foreach (string name in HeadsetProfile.NoiseNames) menu.Items.Add(name);
-                menu.SelectedIndex=profile.NoiseMode;
+                menu.SelectedIndex=HeadsetProfile.NoiseIndex(profile.NoiseMode);
+                tips.SetToolTip(menu,"AI · RNNoise 用神经网络抑制背景声。可用试听比较，系统输出请另行验证。");
             }
             noiseMode.SelectedIndexChanged+=delegate { advancedNoise.SelectedIndex=noiseMode.SelectedIndex; };
             advancedNoise.SelectedIndexChanged+=delegate { noiseMode.SelectedIndex=advancedNoise.SelectedIndex; };
             SetupListening(output,tune,controls);
-            foreach (int y in new int[] { 72,161,246,329 })
+            foreach (int y in new int[] { 72,161,243,337 })
                 Put(controls,new Panel { BackColor=Line },22,y,640,1);
             Caption(controls,"输入音量",22,86,90,34).ForeColor=Ink;
             level = Put(controls,new TactileSmoothSliderControl(),142,86,215,34);
@@ -242,7 +245,7 @@ namespace RazerBatteryTray
             };
             Caption(controls,"说话时查看电平",142,120,112,25);
             meter = Put(controls,new ModernProgressBar { TrackColor=Field, ProgressColor=Accent },270,129,254,7);
-            Caption(controls,"声音风格",22,271,96,34).ForeColor=Ink;
+            Caption(controls,"声音风格",22,186,96,34).ForeColor=Ink;
             peakTimer.Interval = 125;
             peakTimer.Tick += delegate {
                 try { if (microphone != null) meter.Value = Math.Max(0,microphone.Peak); }
@@ -252,44 +255,7 @@ namespace RazerBatteryTray
             BindMic();
             valueText.Text = microphone == null ? "—" : level.Value + "%";
             microphones.SelectedIndexChanged += delegate { valueText.Text = microphone == null ? "—" : level.Value + "%"; };
-            if (target.Capabilities != null && target.Capabilities.SupportsSidetone)
-            {
-                int last, auto;
-                bool saved = DriverStateStore.TryLoadCustomActionValue(target.DeviceId,"sidetone",out last);
-                bool remember = DriverStateStore.TryLoadCustomActionValue(target.DeviceId,"restoreSidetone",out auto) && auto == 1;
-                Caption(controls,"耳机返听",22,175,100,34).ForeColor=Ink;
-                var choices = Put(controls,new ModernDarkDropdown { BackColor=Surface },142,175,165,34);
-                for (int i = 0; i <= 100; i += 10) choices.Items.Add(i == 0 ? "关闭" : i + "%");
-                choices.SelectedIndex = saved && last >= 0 && last <= 100 ? last / 10 : 1;
-                restore = Check(controls,"重连时恢复",remember,354,177,138);
-                var apply = Command(controls,"应用返听",538,175,124,false);
-                var info = Caption(controls, "在耳机里听到自己的声音，不影响对方听到的音量。",142,210,520,25);
-                apply.Click += delegate {
-                    int value = choices.SelectedIndex * 10;
-                    bool repeat = restore.Checked;
-                    apply.Enabled = choices.Enabled = restore.Enabled = false;
-                    info.Text = "正在等待接收器确认…";
-                    ThreadPool.QueueUserWorkItem(delegate {
-                        bool ok;
-                        lock (HardwareCommandBus.GetDeviceLock(device))
-                        {
-                            ok = HardwareCommandBus.ExecuteCustomAction(device, "sidetone", value);
-                            if (ok) DriverStateStore.SaveCustomActionValue(device.DeviceId,"restoreSidetone",repeat ? 1 : 0);
-                        }
-                        try
-                        {
-                            BeginInvoke((Action)delegate {
-                                if (IsDisposed) return;
-                                apply.Enabled = choices.Enabled = restore.Enabled = true;
-                                info.Text = ok ? "已确认  " + value + "%" : "未确认，请检查连接";
-                                if (!ok) notice.Text = "未收到完整确认，请检查耳机、串口占用及连接状态。";
-                            });
-                        }
-                        catch (InvalidOperationException) { }
-                    });
-                };
-            }
-            else Caption(controls,"此设备暂不支持耳机返听。",22,183,630,34);
+            SetupMicCompare(controls);
 
             automatic = Check(games,"按应用切换耳机 EQ",profile.Automatic,22,20,420);
             Command(games,"插入示例",548,18,114,false).Click += delegate {
@@ -302,12 +268,18 @@ namespace RazerBatteryTray
 
             BuildDiagnostics(setup);
             setupAction = Command(setup,"安装 Equalizer APO",467,376,195,true);
-            Command(setup,"来源  ·  SourceForge 官方项目页 ↗",22,376,261,false).Click += delegate {
+            var apoPage=Command(setup,"APO 来源 ↗",22,376,122,false);
+            tips.SetToolTip(apoPage,"Equalizer APO · SourceForge 官方项目页");
+            apoPage.Click += delegate {
                 try { System.Diagnostics.Process.Start(ApoSource); }
                 catch (Exception ex) { notice.Text=ex.Message; }
             };
-            versionLabel = Caption(setup,"1.4.2   /   x64   /   12 MB",295,376,170,34);
-            selector = Command(setup,"选择设备 ↗",298,376,154,false);
+            versionLabel = Caption(setup,"1.4.2 · x64",155,376,122,34);
+            selector = Command(setup,"选择设备 ↗",155,376,122,false);
+            rnButton=Command(setup,"下载 AI 降噪",288,376,168,false);
+            rnButton.Click+=delegate {
+                try { DownloadRn(); } catch (Exception ex) { notice.Text=ex.Message; }
+            };
             selector.Click += delegate {
                 try {
                     using (System.Diagnostics.Process.Start(SelectorStartInfo(ApoInstallPath()))) { }
@@ -343,15 +315,18 @@ namespace RazerBatteryTray
                         Output = Selected(speakers), Input = Selected(microphones), Playback = playback.Read(),
                         CustomPlayback = playback.Slots[0], CustomRecording = recording.Slots[0],
                         CustomPlayback2 = playback.Slots[1], CustomRecording2 = recording.Slots[1],
-                        Recording = recording.Read(), Enabled = enabled.Checked, NoiseMode = noiseMode.SelectedIndex,
+                        Recording = recording.Read(), Enabled = enabled.Checked, NoiseMode = SelectedNoise,
                         Automatic = automatic.Checked, Rules = rules.Text
                     };
                     listenTimer.Stop();
+                    if (monitor!=null) verifiedNoise=-1;
                     string result = HeadsetAudio.Apply(p);
                     playDirty = micDirty = comparing = false;
                     Style(compareButton,false);
                     UpdateConnection();
-                    notice.Text = linked && !p.Enabled ? result : ConnectionText(true);
+                    if (monitor!=null && linked && p.Enabled) ShowWrittenNoise(p.NoiseMode);
+                    notice.Text = linked && p.Enabled && p.Input!=Guid.Empty && p.NoiseMode==RnNoise.Mode ?
+                        "RNNoise 配置已保存 · 通话效果需实测" : linked && !p.Enabled ? result : ConnectionText(true);
                 }
                 catch (Exception ex) { notice.Text = "未完成应用：" + ex.Message; }
             };
@@ -359,7 +334,7 @@ namespace RazerBatteryTray
             if (notice.Text.Length==0) notice.Text=ConnectionText(false);
             AddHelp(output,tune,controls,games,setup);
             // Keep the rounded border clear while aligning both microphone views to the same grid.
-            foreach (Panel pane in new Panel[] { controls,tune })
+            foreach (Panel pane in new Panel[] { controls,tune,setup })
                 foreach (Control child in pane.Controls)
                     child.Location=new Point(child.Left-pane.Left,child.Top-pane.Top);
             SelectPage(0);
@@ -624,7 +599,7 @@ namespace RazerBatteryTray
                     templates[i]=voice ? AudioCurve.MicrophonePreset(i) : HeadsetProfile.BuiltIn(HeadsetProfile.StyleIds[i]);
                 presets=new ModernButton[names.Length];
                 if (voice) {
-                    quick=Put(basic,new ModernDarkDropdown {BackColor=Surface,AccessibleName="声音风格"},142,271,180,34);
+                    quick=Put(basic,new ModernDarkDropdown {BackColor=Surface,AccessibleName="声音风格"},142,186,180,34);
                     foreach (string name in names) quick.Items.Add(name);
 
                     quick.SelectedIndexChanged+=delegate {

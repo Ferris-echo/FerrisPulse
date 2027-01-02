@@ -8,7 +8,18 @@ namespace RazerBatteryTray
 {
     internal static class ApoDiagnostics
     {
+        internal static bool IsVoiceClarity(string selection)
+        {
+            return !String.IsNullOrEmpty(selection) &&
+                selection.IndexOf("#VocaEffectPack&",StringComparison.OrdinalIgnoreCase)>=0;
+        }
+
         internal static string Binding(Guid id, bool capture)
+        {
+            return ReadBinding(id,capture,false);
+        }
+
+        internal static string ReadBinding(Guid id, bool capture, bool checkPack)
         {
             if (id == Guid.Empty) return "未选择";
             try
@@ -24,6 +35,8 @@ namespace RazerBatteryTray
                         if (fx == null) return "未绑定";
                         if (Object.Equals(fx.GetValue("{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5"), 1))
                             return "音频增强已关闭";
+                        if (capture && checkPack && IsVoiceClarity(fx.GetValue("{9e6136e0-57ab-4949-b57a-3627be142855},100") as string))
+                            return "Voice Clarity";
                         foreach (int slot in new int[] { 1, 2, 5, 6, 7, 13, 14, 15 })
                         {
                             object value = fx.GetValue("{d04e05a6-594b-4fb6-a80d-01af5eed7d1d}," + slot);

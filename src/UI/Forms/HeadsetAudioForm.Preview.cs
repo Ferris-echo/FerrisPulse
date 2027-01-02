@@ -11,6 +11,7 @@ namespace RazerBatteryTray
         private ModernCheckBox live;
         private ModernButton compareButton, bassButton;
         private bool bassCheck;
+        private int busyRetries;
         private bool playDirty, micDirty, comparing;
 
         private void SetupListening(Control output, Control input, Control basic)
@@ -50,30 +51,38 @@ namespace RazerBatteryTray
 
         private void BindHold(ModernButton button,bool bass)
         {
+            BindPress(button,delegate(bool down) { Compare(down,bass); });
+        }
+
+        private static void BindPress(ModernButton button,Action<bool> change)
+        {
             button.MouseDown += delegate(object sender, MouseEventArgs e) {
-                if (e.Button == MouseButtons.Left) Compare(true,bass);
+                if (e.Button == MouseButtons.Left) change(true);
             };
-            button.MouseUp += delegate { Compare(false); };
-            button.MouseCaptureChanged += delegate { if (!button.Capture) Compare(false); };
+            button.MouseUp += delegate { change(false); };
+            button.MouseCaptureChanged += delegate { if (!button.Capture) change(false); };
             button.KeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) Compare(true,bass);
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) change(true);
             };
             button.KeyUp += delegate(object sender, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) Compare(false);
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) change(false);
             };
-            button.LostFocus += delegate { Compare(false); };
+            button.LostFocus += delegate { change(false); };
         }
 
         private void QueueListen(bool mic)
         {
-            if (mic) micDirty = true; else playDirty = true;
-            if (!live.Checked || !enabled.Checked || comparing) return;
+            busyRetries=0;
+            if (mic) { micDirty = true; if (monitor!=null) verifiedNoise=-1; } else playDirty = true;
+            if ((!live.Checked && !(mic && monitor!=null && !systemTest)) || !enabled.Checked || comparing) return;
             listenTimer.Stop();
             listenTimer.Start();
         }
 
         private void ResetListening()
         {
+            StopMonitor();
+            busyRetries=0;
             listenTimer.Stop();
             comparing = false;
             Style(compareButton,false); Style(bassButton,false); bassCheck=false;
@@ -101,7 +110,12 @@ namespace RazerBatteryTray
         private void Audition()
         {
             listenTimer.Stop();
-            bool play = live.Checked && playDirty, mic = live.Checked && micDirty;
+            if (monitor!=null && !systemTest && enabled.Checked) {
+                try { PreviewLocally(); }
+                catch (Exception ex) { notice.Text=ex.Message; }
+                return;
+            }
+            bool play = live.Checked && playDirty, mic = live.Checked && (micDirty || micCheck!=0 || monitor!=null);
             try
             {
                 if (!comparing && !play && !mic)
@@ -112,13 +126,39 @@ namespace RazerBatteryTray
                 }
                 AudioCurve curve = play || comparing ? playback.Read() : null;
                 if (bassCheck) curve=curve.BassCheck();
+                var voice=mic ? recording.Read() : null;
+                if (mic && (micCheck==1 || micCheck==2)) voice=voice.MicComparison(micCheck==2);
+                int mode=micCheck==1 || micCheck==3 ? 0 : SelectedNoise;
                 HeadsetAudio.Listen(Selected(speakers),curve,
-                    Selected(microphones),mic ? recording.Read() : null,noiseMode.SelectedIndex,comparing && !bassCheck);
+                    Selected(microphones),voice,mode,comparing && !bassCheck);
+                if (mic && monitor!=null) {
+                    if (refreshAfterWrite || (refreshOnRestore && micCheck==0)) {
+                        monitor.RefreshCapture();
+                        refreshOnRestore=false;
+                    }
+                    if (micCheck==2) measureStart=monitor.InputLevel.Completed;
+                    if (micCheck==0) ShowWrittenNoise(mode);
+                    else verifiedNoise=mode;
+                }
+                busyRetries=0;
                 string message = bassCheck ? "已临时削弱低频，松开恢复原曲线。" : comparing ? "原声对比  ·  耳机 已旁路，保留前级衰减" : "正在试听  ·  关闭窗口撤销，保存设置保留";
+                if (micCheck!=0) message=micCheck==3 ? "已临时关闭降噪，音色与前级保持不变。" : micCheck==1 ? "麦克风 EQ 和降噪已临时旁路，松开恢复。" : "已写入麦克风衰减设置，正在测量输入变化。";
                 notice.Text = mic && !comparing && current==1 ? MicNotice(message) : message;
+            }
+            catch (HeadsetAudio.BusyConfig ex)
+            {
+                verifiedNoise=-1;
+                if (++busyRetries<=5) {
+                    notice.Text="配置正在使用，稍后自动重试…";
+                    listenTimer.Start();
+                } else {
+                    busyRetries=0;
+                    notice.Text=ex.Message+" 当前仍为上次音效。";
+                }
             }
             catch (Exception ex)
             {
+                verifiedNoise=-1;
                 comparing = false;
                 Style(compareButton,false); Style(bassButton,false); bassCheck=false;
                 try { HeadsetAudio.CancelPreview(); notice.Text = ex.Message; }

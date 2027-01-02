@@ -68,6 +68,14 @@ namespace RazerBatteryTray
             }
         }
 
+        internal AudioCurve MicComparison(bool attenuate)
+        {
+            double applied=double.Parse(Render().Split('\r')[0].Split(' ')[1],Inv);
+            if (!attenuate) return new AudioCurve { Preamp=Math.Min(0,applied),Headroom=false };
+            return new AudioCurve { Gains=(double[])Gains.Clone(), Filters=Filters,
+                Preamp=Math.Max(-60,applied-24), Headroom=false };
+        }
+
         internal AudioCurve BassCheck()
         {
             var copy = (AudioCurve)MemberwiseClone();

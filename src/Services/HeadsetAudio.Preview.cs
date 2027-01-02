@@ -19,14 +19,14 @@ namespace RazerBatteryTray
                 directory = folder;
                 path = Path.Combine(folder, FileName);
                 if (!File.Exists(path)) throw new IOException("请先保存一次 EQ 设置。");
-                original = last = File.ReadAllText(path);
-                if (!original.StartsWith(Marker + "\r\n", StringComparison.Ordinal))
+                original = last = ReadConfig(path);
+                if (!Managed(original))
                     throw new IOException("配置来源未知，未开始试听。");
             }
 
             internal void Check()
             {
-                if (!File.Exists(path) || File.ReadAllText(path) != last)
+                if (!File.Exists(path) || ReadConfig(path) != last)
                     throw new IOException("配置已被其他程序修改，已停止试听。");
             }
 
@@ -34,11 +34,14 @@ namespace RazerBatteryTray
             {
                 Check();
                 if (!IsLinked(directory)) throw new IOException("请先接入 Equalizer APO。");
-                string next = original;
+                string next = original.Replace("\r\n","\n").Replace("\n","\r\n");
                 if (play != null) next = ReplaceBand(next, output, play, 0, compare);
                 if (mic != null) next = ReplaceBand(next, input, mic, noiseMode, false);
-                WriteManaged(directory, next);
+                if (next!=last) Atomic(path,next,last);
                 last = next;
+                // Verify exactly what reached the managed file, not just the dropdown.
+                // This does not assert that a running capture stream has reloaded it.
+                Check();
             }
 
             private static string ReplaceBand(string text, Guid id, AudioCurve curve, int noiseMode, bool compare)
@@ -58,7 +61,7 @@ namespace RazerBatteryTray
             internal void Restore()
             {
                 Check();
-                if (original != last) WriteManaged(directory, original);
+                if (original != last) Atomic(path,original,last);
                 last = original;
             }
         }
@@ -81,10 +84,11 @@ namespace RazerBatteryTray
             {
                 if (preview == null) return;
                 try { preview.Restore(); }
+                catch (BusyConfig) { throw; }
                 catch (IOException)
                 {
                     // Relinquish ownership if another writer changed the file.
-                    try { preview.Check(); } catch (IOException) { preview = null; }
+                    try { preview.Check(); } catch (BusyConfig) { throw; } catch (IOException) { preview = null; }
                     throw;
                 }
                 preview = null;

@@ -45,6 +45,10 @@ namespace RazerBatteryTray
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length>0 && args[0]==RnNoiseInstaller.Switch) {
+                Environment.ExitCode=args.Length==2 ? RnNoiseInstaller.Install(args[1]) : 1;
+                return;
+            }
             // 1. 强制将工作目录锚定在程序运行目录，彻底根治开机启动被重定向至 C:\Windows\System32 的路径破坏
             try
             {
